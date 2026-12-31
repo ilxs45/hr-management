@@ -53,7 +53,14 @@ def init():
         CREATE TABLE IF NOT EXISTS spend(id INTEGER PRIMARY KEY, uid INT, kind TEXT, pts INT, month TEXT, status TEXT DEFAULT 'pending');
         CREATE TABLE IF NOT EXISTS leaves(id INTEGER PRIMARY KEY, uid INT, start TEXT, end TEXT, link TEXT, status TEXT DEFAULT 'pending');
         CREATE TABLE IF NOT EXISTS hiring(id INTEGER PRIMARY KEY, cand TEXT, discord TEXT, interviewer TEXT, supervisor TEXT, state TEXT, reason TEXT, uid INT, day TEXT);
+        CREATE TABLE IF NOT EXISTS deductions(id INTEGER PRIMARY KEY, uid INT NOT NULL, pts INT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, day TEXT NOT NULL, month TEXT NOT NULL);
         """)
+        # Safe, additive migration: keep all existing hiring records.
+        cols = {row[1] for row in q("PRAGMA table_info(hiring)")}
+        for name, definition in (("review", "TEXT DEFAULT 'pending'"), ("review_by", "TEXT"), ("review_day", "TEXT")):
+            if name not in cols:
+                db().execute(f"ALTER TABLE hiring ADD COLUMN {name} {definition}")
+        db().commit()
         if not q("SELECT 1 FROM users"):
             pw = secrets.token_urlsafe(9)
             run("INSERT INTO users(name,pw,role) VALUES(?,?,?)", "admin", hpw(pw), "admin")
@@ -62,7 +69,11 @@ def init():
 def balance(uid):  # رصيد الشهر الحالي فقط، فالتصفير الشهري تلقائي
     got = q("SELECT COALESCE(SUM(pts),0) FROM points WHERE uid=? AND substr(day,1,7)=?", uid, month())[0][0]
     used = q("SELECT COALESCE(SUM(pts),0) FROM spend WHERE uid=? AND month=? AND status='ok'", uid, month())[0][0]
-    return got, used, got - used
+    deducted = q("SELECT COALESCE(SUM(pts),0) FROM deductions WHERE uid=? AND month=?", uid, month())[0][0]
+    return got, used + deducted, got - used - deducted
+
+def deduction_total(uid):
+    return q("SELECT COALESCE(SUM(pts),0) FROM deductions WHERE uid=? AND month=?", uid, month())[0][0]
 
 @app.before_request
 def guard():
@@ -76,11 +87,17 @@ def guard():
 PAGE = """<!doctype html><html lang=ar dir=rtl><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>إدارة التوظيف</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel=stylesheet>
-<style>body{font-family:'IBM Plex Sans Arabic',sans-serif;background:#f3f6f5;color:#14302b;max-width:900px;margin:auto;padding:16px}
-nav{display:flex;gap:16px;flex-wrap:wrap;border-bottom:3px solid #0f6b58;padding-bottom:10px}a{color:#0f6b58;font-weight:700}
-input,select,button{font:inherit;padding:8px;margin:4px;border:1px solid #9bb5ae;border-radius:6px}
-button{background:#0f6b58;color:#fff;cursor:pointer}.t{overflow-x:auto}table{width:100%;border-collapse:collapse;background:#fff}
-td,th{padding:8px;border-bottom:1px solid #dde7e4;text-align:right}td form{display:inline}.m{background:#fff3c4;padding:8px}</style>
+<style>
+:root{color-scheme:dark;--panel:rgba(14,25,39,.78);--line:rgba(255,255,255,.13);--accent:#62d6bd;--muted:#a9bacb}
+*{box-sizing:border-box}body{font-family:'IBM Plex Sans Arabic',sans-serif;max-width:1120px;min-height:100vh;margin:auto;padding:28px 18px;color:#eef6ff;background:radial-gradient(ellipse at 15% 15%,rgba(26,111,119,.55),transparent 38%),radial-gradient(ellipse at 85% 80%,rgba(57,75,132,.5),transparent 42%),linear-gradient(135deg,#08111f,#101d2d 55%,#0a1723);background-attachment:fixed}
+body:before{content:'';position:fixed;inset:0;z-index:-1;backdrop-filter:blur(8px);background:rgba(5,12,22,.22)}
+nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px;margin:0 0 24px;border:1px solid var(--line);border-radius:18px;background:var(--panel);backdrop-filter:blur(18px);box-shadow:0 14px 45px #0003}
+a{color:var(--accent);font-weight:700;text-decoration:none}nav a{padding:8px 12px;border-radius:10px}nav a:hover{background:#ffffff12}
+h2{font-size:1.25rem;margin:24px 0 14px;color:#fff}form{margin:10px 0;padding:14px;border:1px solid var(--line);border-radius:16px;background:rgba(255,255,255,.045)}
+input,select,button{font:inherit;padding:11px 13px;margin:5px;border:1px solid var(--line);border-radius:11px;color:#eef6ff;background:#152538;max-width:100%}input::placeholder{color:#9aabba}button{background:linear-gradient(135deg,#168a79,#176b82);border:0;font-weight:700;cursor:pointer;transition:.2s}button:hover{filter:brightness(1.15);transform:translateY(-1px)}.t{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(16px);margin:10px 0 22px}table{width:100%;border-collapse:collapse;min-width:560px}td,th{padding:13px 12px;border-bottom:1px solid var(--line);text-align:right}th{color:var(--accent);font-weight:700;background:#ffffff08}tr:last-child td{border-bottom:0}td form{display:inline-flex;margin:0;padding:0;border:0;background:none}.m{background:#153e3b;border:1px solid #3c8f7e;color:#e5fff8;padding:12px 16px;border-radius:12px}
+body:has(form input[name=pw][type=password]){max-width:520px;display:flex;flex-direction:column;justify-content:center}body:has(form input[name=pw][type=password]) h2{font-size:2rem}body:has(form input[name=pw][type=password]) form{padding:24px;background:var(--panel);backdrop-filter:blur(20px);box-shadow:0 20px 70px #0005}body:has(form input[name=pw][type=password]) input{width:calc(100% - 10px);padding:14px}body:has(form input[name=pw][type=password]) button{width:calc(100% - 10px);padding:14px}
+@media(max-width:640px){body{padding:14px 10px}nav{gap:4px}nav a{padding:7px;font-size:.9rem}input,select,button{width:100%;margin:5px 0}td form button{width:auto}}
+</style>
 {% if g.u %}<nav><a href=/>النقاط</a><a href=/leaves>الإجازات</a><a href=/hiring>سجل التوظيف</a>
 {% if g.u.role=='admin' %}<a href=/users>الحسابات</a>{% endif %}<a href=/logout>خروج ({{g.u.name}})</a></nav>{% endif %}
 {% for m in get_flashed_messages() %}<p class=m>{{m}}</p>{% endfor %}"""
@@ -123,7 +140,18 @@ def home():
     admin = u["role"] == "admin"; recorder = admin or u["recorder"]
     if request.method == "POST":
         do = f["do"]
-        if do == "add" and recorder:
+        if do == "deduct" and admin:
+            try:
+                target = int(f.get("uid", "0")); pts = int(f.get("pts", "0")); reason = f.get("reason", "").strip()
+            except ValueError:
+                target, pts, reason = 0, 0, ""
+            target_user = q("SELECT id FROM users WHERE id=? AND role='supervisor'", target)
+            if target_user and pts > 0 and reason and pts <= balance(target)[2]:
+                run("INSERT INTO deductions(uid,pts,reason,by,day,month) VALUES(?,?,?,?,?,?)", target, pts, reason, u["name"], now().date().isoformat(), month())
+                flash("تم خصم النقاط وتسجيل السبب")
+            else:
+                flash("تعذر الخصم: تحقق من المشرف والرصيد وعدد النقاط والسبب")
+        elif do == "add" and recorder:
             shifts = 2 if f["shifts"] == "2" else 1
             try:
                 date.fromisoformat(f["day"])
@@ -149,18 +177,21 @@ def home():
     where, a = ("", []) if admin else (" AND s.uid=?", [u["id"]])
     reqs = q("SELECT s.*,u.name FROM spend s JOIN users u ON u.id=s.uid WHERE month=?" + where + " ORDER BY s.id DESC", month(), *a)
     log = q("SELECT p.*,u.name FROM points p JOIN users u ON u.id=p.uid WHERE substr(day,1,7)=?" + ("" if recorder else " AND p.uid=?") + " ORDER BY day DESC", month(), *([] if recorder else [u["id"]]))
+    deduction_rows = q("SELECT d.*,u.name FROM deductions d JOIN users u ON u.id=d.uid WHERE d.month=? ORDER BY d.id DESC", month()) if admin else []
     return page("""{% if recorder %}<h2>رصد الحضور</h2><form method=post><input type=hidden name=do value=add>
 <select name=uid required>{% for s in sups %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
 <input type=date name=day value={{today}} required><select name=shifts><option value=1>فترة (نقطة)</option><option value=2>فترتين (3 نقاط)</option></select><button>رصد</button></form>{% endif %}
 <h2>أرصدة شهر {{m}}</h2><div class=t><table><tr><th>المشرف<th>المكتسبة<th>المصروفة<th>المتبقي</tr>
-{% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}<td>{{b[0]}}<td>{{b[1]}}<td><b>{{b[2]}}</b></tr>{% endfor %}</table></div>
+{% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}<td>{{b[0]}}<td>{{b[1]}} (منها خصم {{deduction_total(s.id)}})<td><b>{{b[2]}}</b></tr>{% endfor %}</table></div>
+{% if admin %}<h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct><select name=uid required>{% for s in sups %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select><input type=number name=pts min=1 placeholder="عدد النقاط" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>{% endif %}
+{% if admin %}<h2>سجل خصومات المدير</h2><div class=t><table><tr><th>المشرف<th>النقاط<th>السبب<th>بواسطة<th>التاريخ</tr>{% for d in deduction_rows %}<tr><td>{{d.name}}<td>{{d.pts}}<td>{{d.reason}}<td>{{d.by}}<td>{{d.day}}</tr>{% else %}<tr><td colspan=5>لا توجد خصومات هذا الشهر</td></tr>{% endfor %}</table></div>{% endif %}
 {% if g.u.role=='supervisor' %}<h2>طلب صرف</h2><form method=post><input type=hidden name=do value=spend>
 <select name=kind>{% for k,v in SPEND.items() %}<option value={{k}}>{{v[0]}}{% if v[1] %} ({{v[1]}}){% else %} (100,000 للنقطة){% endif %}</option>{% endfor %}</select>
 <input type=number min=1 name=pts placeholder="عدد النقاط للمكافأة"><button>رفع الطلب</button></form>{% endif %}
 <h2>طلبات الصرف</h2><div class=t><table>{% for r in reqs %}<tr><td>{{r.name}}<td>{{SPEND[r.kind][0]}}{% if r.kind=='cash' %}: {{"{:,}".format(r.pts*100000)}}{% endif %}<td>{{r.pts}} نقطة<td>{{STATES[r.status]}}
 <td>{% if g.u.role=='admin' and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% endif %}</tr>{% else %}<tr><td>لا توجد طلبات</tr>{% endfor %}</table></div>
 <h2>سجل الرصد</h2><div class=t><table>{% for p in log %}<tr><td>{{p.day}}<td>{{p.name}}<td>{{p.pts}} نقطة<td>رصدها {{p.by}}</tr>{% endfor %}</table></div>""",
-        recorder=recorder, sups=sups, shown=shown, reqs=reqs, log=log, balance=balance, SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
+        recorder=recorder, sups=sups, shown=shown, reqs=reqs, log=log, deduction_rows=deduction_rows, balance=balance, deduction_total=deduction_total, SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
 
 @app.route("/leaves", methods=["GET", "POST"])
 def leaves():
@@ -196,18 +227,26 @@ def leaves():
 def hiring():
     u, f = g.u, request.form
     if request.method == "POST":
+        if f.get("do") == "review":
+            if u["role"] != "supervisor": abort(403)
+            decision = f.get("decision")
+            if decision not in ("yes", "no"): abort(400)
+            run("UPDATE hiring SET review=?, review_by=?, review_day=? WHERE id=? AND review='pending'", decision, u["name"], now().date().isoformat(), f.get("id", type=int))
+            flash("تم تسجيل التقييم" if q("SELECT changes()")[0][0] else "سبق تقييم هذا الطلب")
+            return redirect("/hiring")
         v = [f.get(k, "").strip() for k in ("cand", "discord", "interviewer", "supervisor", "state", "reason")]
         if all(v) and v[1].isdigit() and 17 <= len(v[1]) <= 20 and v[4] in CANDIDATE:
             run("INSERT INTO hiring(cand,discord,interviewer,supervisor,state,reason,uid,day) VALUES(?,?,?,?,?,?,?,?)", *v, u["id"], now().date().isoformat()); flash("تم الحفظ")
         else: flash("عبّئ كل الخانات، ومعرّف ديسكورد من 17 إلى 20 رقمًا")
         return redirect("/hiring")
     admin = u["role"] == "admin"
-    rows = q("SELECT * FROM hiring" + ("" if admin else " WHERE uid=?") + " ORDER BY id DESC", *([] if admin else [u["id"]]))
+    supervisor = u["role"] == "supervisor"
+    rows = q("SELECT h.*,u.name AS employee_name FROM hiring h JOIN users u ON u.id=h.uid" + ("" if (admin or supervisor) else " WHERE h.uid=?") + " ORDER BY h.id DESC", *([] if (admin or supervisor) else [u["id"]]))
     return page("""<h2>تسجيل مقابلة</h2><form method=post><input name=cand placeholder="اسم المتقدم" required><input name=discord placeholder="Copy ID المتقدم" required>
 <input name=interviewer placeholder="موظف المقابلة" required><input name=supervisor placeholder="مشرف التوظيف" required>
 <select name=state>{% for s in C %}<option>{{s}}</option>{% endfor %}</select><input name=reason placeholder="السبب" required><button>حفظ المقابلة</button></form>
-<div class=t><table><tr><th>التاريخ<th>المتقدم<th>Copy ID<th>المقابِل<th>المشرف<th>الحالة<th>السبب</tr>
-{% for r in rows %}<tr><td>{{r.day}}<td>{{r.cand}}<td>{{r.discord}}<td>{{r.interviewer}}<td>{{r.supervisor}}<td>{{r.state}}<td>{{r.reason}}</tr>{% endfor %}</table></div>""", rows=rows, C=CANDIDATE)
+<div class=t><table><tr><th>التاريخ<th>رافع الطلب<th>المتقدم<th>Copy ID<th>المقابِل<th>المشرف<th>الحالة<th>السبب<th>تقييم المشرف</tr>
+{% for r in rows %}<tr><td>{{r.day}}<td>{{r.employee_name}}<td>{{r.cand}}<td>{{r.discord}}<td>{{r.interviewer}}<td>{{r.supervisor}}<td>{{r.state}}<td>{{r.reason}}<td>{% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار تقييم المشرف{% endif %}{% if supervisor and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>{% elif r.review_by %}<small>بواسطة {{r.review_by}} - {{r.review_day}}</small>{% endif %}</td></tr>{% else %}<tr><td colspan=9>لا توجد طلبات</td></tr>{% endfor %}</table></div>""", rows=rows, C=CANDIDATE, supervisor=supervisor)
 
 @app.route("/users", methods=["GET", "POST"])
 def users():
