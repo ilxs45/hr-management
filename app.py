@@ -260,11 +260,21 @@ td form button{padding:7px 10px;margin:2px}
 .login form{padding:22px;background:var(--panel);box-shadow:0 22px 70px #0005}
 .login input,.login button{width:calc(100% - 10px);padding:14px;margin:5px}
 .login nav{display:none}
+.leadership{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:0 0 22px}
+.leader{padding:13px 15px;border:1px solid var(--line);border-radius:15px;background:linear-gradient(135deg,#ffffff10,#ffffff05);text-align:center}
+.leader .role{display:block;color:var(--mint);font-size:.82rem;font-weight:700;margin-bottom:4px}
+.leader strong{display:block;font-size:1rem}
 @media(max-width:650px){.wrap{padding:14px 10px 40px}nav{gap:3px}.brand{width:100%;margin:0 0 5px}nav a{padding:8px;font-size:.88rem}input,select,button{width:100%;margin:5px 0}td form button{width:auto}}
 </style>
 </head>
 <body>
 <div class="wrap {% if not g.u %}login{% endif %}">
+<section class="leadership" aria-label="المسؤولون">
+  <div class="leader"><span class="role">مدير</span><strong>معالي مساعد قائد أمن المنشآت – ناصر بن خالد</strong></div>
+  <div class="leader"><span class="role">مسؤول</span><strong>سعادة العميد ركن – عبدالله علي</strong></div>
+  <div class="leader"><span class="role">نائب مسؤول</span><strong>سعادة العميد – إياد بن سعيد</strong></div>
+  <div class="leader"><span class="role">المدير التنفيذي</span><strong>حضرة الرائد – محمد عمران</strong></div>
+</section>
 {% if g.u %}
 <nav><span class="brand">بوابة إدارة التوظيف</span>
 <a href="/">الرئيسية</a><a href="/leaves">الإجازات</a><a href="/hiring">سجل التوظيف</a>
