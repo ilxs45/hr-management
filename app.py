@@ -1,270 +1,577 @@
-"""موقع إدارة التوظيف. التشغيل: pip install flask ثم python app.py"""
-import os, secrets, sqlite3
+"""نظام إدارة التوظيف - Flask + PostgreSQL (Neon).
+التشغيل المحلي: pip install -r requirements.txt ثم ضبط DATABASE_URL وSECRET_KEY وADMIN_PASSWORD ثم python app.py
+"""
+import os
+import secrets
 from datetime import datetime, date, timedelta, timezone
-from flask import Flask, request, session, redirect, render_template_string, g, abort, flash
-from werkzeug.security import generate_password_hash as hpw, check_password_hash
+from io import BytesIO
+
+import psycopg
+from psycopg.rows import dict_row
+from flask import (
+    Flask, request, session, redirect, render_template_string, g,
+    abort, flash, send_file
+)
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-
-# Production settings: set SECRET_KEY and DATABASE_PATH in the hosting environment.
 app.secret_key = os.environ.get("SECRET_KEY")
 if not app.secret_key:
-    key_file = os.environ.get("SECRET_KEY_FILE", "secret.key")
-    if not os.path.exists(key_file):
-        with open(key_file, "w", encoding="utf-8") as f:
-            f.write(secrets.token_hex(32))
-    with open(key_file, encoding="utf-8") as f:
-        app.secret_key = f.read().strip()
+    raise RuntimeError("يجب ضبط SECRET_KEY في إعدادات الاستضافة")
 
-DATABASE_PATH = os.environ.get("DATABASE_PATH", "hr.db")
-os.makedirs(os.path.dirname(DATABASE_PATH) or ".", exist_ok=True)
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError("يجب ضبط DATABASE_URL للاتصال بقاعدة Neon")
+
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "1") == "1"
 
-ROLES = {"admin": "المدير", "supervisor": "مشرف", "employee": "موظف"}
-SPEND = {"report": ("تقرير عادي", 1), "super": ("تقرير إشرافي", 2),
-         "day": ("يوم حضور", 3), "leave": ("يوم إجازة", 4), "cash": ("مكافأة مالية", 0)}
+ROLES = {
+    "admin": "الأدمن",
+    "manager": "المدير",
+    "supervisor": "مشرف",
+    "employee": "موظف",
+}
+SPEND = {
+    "report": ("تقرير عادي", 1),
+    "super": ("تقرير إشرافي", 2),
+    "day": ("يوم حضور", 3),
+    "leave": ("يوم إجازة", 4),
+    "cash": ("مكافأة مالية", 0),
+}
 STATES = {"pending": "قيد المراجعة", "ok": "مقبول", "no": "مرفوض"}
 CANDIDATE = ["مقبول مبدئيًا", "مرفوض مبدئيًا", "أخرى"]
 
-def now(): return datetime.now(timezone(timedelta(hours=3)))  # توقيت السعودية
-def month(): return now().strftime("%Y-%m")
+
+def now():
+    return datetime.now(timezone(timedelta(hours=3)))
+
+
+def month():
+    return now().strftime("%Y-%m")
+
 
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE_PATH)
-        g.db.row_factory = sqlite3.Row
+        g.db = psycopg.connect(DATABASE_URL, row_factory=dict_row)
     return g.db
 
+
 @app.teardown_appcontext
-def close(_):
-    if "db" in g: g.db.close()
+def close_db(_error=None):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
 
-def q(sql, *a): return db().execute(sql, a).fetchall()
-def run(sql, *a):
-    db().execute(sql, a); db().commit()
 
-def init():
+def q(sql, *args):
+    with db().cursor() as cur:
+        cur.execute(sql, args)
+        return cur.fetchall()
+
+
+def one(sql, *args):
+    with db().cursor() as cur:
+        cur.execute(sql, args)
+        return cur.fetchone()
+
+
+def run(sql, *args):
+    with db().cursor() as cur:
+        cur.execute(sql, args)
+        count = cur.rowcount
+    db().commit()
+    return count
+
+
+def init_db():
     with app.app_context():
-        db().executescript("""
-        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE, pw TEXT, role TEXT, recorder INT DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS points(id INTEGER PRIMARY KEY, uid INT, day TEXT, shifts INT, pts INT, by TEXT, UNIQUE(uid,day));
-        CREATE TABLE IF NOT EXISTS spend(id INTEGER PRIMARY KEY, uid INT, kind TEXT, pts INT, month TEXT, status TEXT DEFAULT 'pending');
-        CREATE TABLE IF NOT EXISTS leaves(id INTEGER PRIMARY KEY, uid INT, start TEXT, end TEXT, link TEXT, status TEXT DEFAULT 'pending');
-        CREATE TABLE IF NOT EXISTS hiring(id INTEGER PRIMARY KEY, cand TEXT, discord TEXT, interviewer TEXT, supervisor TEXT, state TEXT, reason TEXT, uid INT, day TEXT);
-        CREATE TABLE IF NOT EXISTS deductions(id INTEGER PRIMARY KEY, uid INT NOT NULL, pts INT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, day TEXT NOT NULL, month TEXT NOT NULL);
-        """)
-        # Safe, additive migration: keep all existing hiring records.
-        cols = {row[1] for row in q("PRAGMA table_info(hiring)")}
-        for name, definition in (("review", "TEXT DEFAULT 'pending'"), ("review_by", "TEXT"), ("review_day", "TEXT")):
-            if name not in cols:
-                db().execute(f"ALTER TABLE hiring ADD COLUMN {name} {definition}")
+        with db().cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id BIGSERIAL PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    pw TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    recorder INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS points (
+                    id BIGSERIAL PRIMARY KEY,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    day TEXT NOT NULL,
+                    shifts INTEGER NOT NULL,
+                    pts INTEGER NOT NULL,
+                    "by" TEXT NOT NULL,
+                    UNIQUE(uid, day)
+                );
+                CREATE TABLE IF NOT EXISTS spend (
+                    id BIGSERIAL PRIMARY KEY,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    kind TEXT NOT NULL,
+                    pts INTEGER NOT NULL,
+                    month TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                );
+                CREATE TABLE IF NOT EXISTS leaves (
+                    id BIGSERIAL PRIMARY KEY,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    start TEXT NOT NULL,
+                    "end" TEXT NOT NULL,
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending'
+                );
+                CREATE TABLE IF NOT EXISTS hiring (
+                    id BIGSERIAL PRIMARY KEY,
+                    cand TEXT NOT NULL,
+                    discord TEXT NOT NULL,
+                    interviewer TEXT NOT NULL,
+                    supervisor TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    day TEXT NOT NULL,
+                    review TEXT NOT NULL DEFAULT 'pending',
+                    review_by TEXT,
+                    review_day TEXT
+                );
+                CREATE TABLE IF NOT EXISTS deductions (
+                    id BIGSERIAL PRIMARY KEY,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    pts INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    "by" TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    month TEXT NOT NULL
+                );
+            """)
         db().commit()
-        if not q("SELECT 1 FROM users"):
-            pw = secrets.token_urlsafe(9)
-            run("INSERT INTO users(name,pw,role) VALUES(?,?,?)", "admin", hpw(pw), "admin")
-            print(f"\n  حساب المدير: admin   كلمة المرور: {pw}\n")
 
-def balance(uid):  # رصيد الشهر الحالي فقط، فالتصفير الشهري تلقائي
-    got = q("SELECT COALESCE(SUM(pts),0) FROM points WHERE uid=? AND substr(day,1,7)=?", uid, month())[0][0]
-    used = q("SELECT COALESCE(SUM(pts),0) FROM spend WHERE uid=? AND month=? AND status='ok'", uid, month())[0][0]
-    deducted = q("SELECT COALESCE(SUM(pts),0) FROM deductions WHERE uid=? AND month=?", uid, month())[0][0]
-    return got, used + deducted, got - used - deducted
+        # إنشاء حساب الأدمن الأول فقط عند خلو جدول الحسابات.
+        if not one("SELECT id FROM users LIMIT 1"):
+            admin_name = os.environ.get("ADMIN_USERNAME", "admin").strip()
+            admin_password = os.environ.get("ADMIN_PASSWORD")
+            if not admin_password or len(admin_password) < 10:
+                raise RuntimeError(
+                    "قاعدة البيانات جديدة. أضف ADMIN_PASSWORD بطول 10 خانات على الأقل في Render Environment ثم أعد النشر."
+                )
+            run(
+                "INSERT INTO users(name,pw,role) VALUES(%s,%s,'admin')",
+                admin_name,
+                generate_password_hash(admin_password),
+            )
 
-def deduction_total(uid):
-    return q("SELECT COALESCE(SUM(pts),0) FROM deductions WHERE uid=? AND month=?", uid, month())[0][0]
 
 @app.before_request
 def guard():
     g.u = None
     if session.get("uid"):
-        r = q("SELECT * FROM users WHERE id=?", session["uid"]); g.u = r[0] if r else None
-    session.setdefault("csrf", secrets.token_hex(16))
-    if request.method == "POST" and request.form.get("csrf") != session["csrf"]: abort(400)
-    if not g.u and request.path != "/login": return redirect("/login")
+        g.u = one("SELECT * FROM users WHERE id=%s", session["uid"])
+        if not g.u:
+            session.clear()
+    session.setdefault("csrf", secrets.token_hex(24))
+    if request.method == "POST":
+        if request.form.get("csrf") != session.get("csrf"):
+            abort(400)
+    if not g.u and request.endpoint not in ("login", "static"):
+        return redirect("/login")
 
-PAGE = """<!doctype html><html lang=ar dir=rtl><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>إدارة التوظيف</title>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel=stylesheet>
+
+def is_admin():
+    return bool(g.u and g.u["role"] == "admin")
+
+
+def is_manager():
+    return bool(g.u and g.u["role"] == "manager")
+
+
+def can_manage():
+    return is_admin() or is_manager()
+
+
+def can_record():
+    return bool(g.u and (can_manage() or g.u["recorder"]))
+
+
+def balance(uid):
+    got = one(
+        "SELECT COALESCE(SUM(pts),0) AS n FROM points WHERE uid=%s AND LEFT(day,7)=%s",
+        uid, month()
+    )["n"]
+    used = one(
+        "SELECT COALESCE(SUM(pts),0) AS n FROM spend WHERE uid=%s AND month=%s AND status='ok'",
+        uid, month()
+    )["n"]
+    deducted = one(
+        "SELECT COALESCE(SUM(pts),0) AS n FROM deductions WHERE uid=%s AND month=%s",
+        uid, month()
+    )["n"]
+    return int(got), int(used + deducted), int(got - used - deducted)
+
+
+def deduction_total(uid):
+    return one(
+        "SELECT COALESCE(SUM(pts),0) AS n FROM deductions WHERE uid=%s AND month=%s",
+        uid, month()
+    )["n"]
+
+
+PAGE = r"""<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>بوابة إدارة التوظيف</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:dark;--panel:rgba(14,25,39,.78);--line:rgba(255,255,255,.13);--accent:#62d6bd;--muted:#a9bacb}
-*{box-sizing:border-box}body{font-family:'IBM Plex Sans Arabic',sans-serif;max-width:1120px;min-height:100vh;margin:auto;padding:28px 18px;color:#eef6ff;background:radial-gradient(ellipse at 15% 15%,rgba(26,111,119,.55),transparent 38%),radial-gradient(ellipse at 85% 80%,rgba(57,75,132,.5),transparent 42%),linear-gradient(135deg,#08111f,#101d2d 55%,#0a1723);background-attachment:fixed}
-body:before{content:'';position:fixed;inset:0;z-index:-1;backdrop-filter:blur(8px);background:rgba(5,12,22,.22)}
-nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px;margin:0 0 24px;border:1px solid var(--line);border-radius:18px;background:var(--panel);backdrop-filter:blur(18px);box-shadow:0 14px 45px #0003}
-a{color:var(--accent);font-weight:700;text-decoration:none}nav a{padding:8px 12px;border-radius:10px}nav a:hover{background:#ffffff12}
-h2{font-size:1.25rem;margin:24px 0 14px;color:#fff}form{margin:10px 0;padding:14px;border:1px solid var(--line);border-radius:16px;background:rgba(255,255,255,.045)}
-input,select,button{font:inherit;padding:11px 13px;margin:5px;border:1px solid var(--line);border-radius:11px;color:#eef6ff;background:#152538;max-width:100%}input::placeholder{color:#9aabba}button{background:linear-gradient(135deg,#168a79,#176b82);border:0;font-weight:700;cursor:pointer;transition:.2s}button:hover{filter:brightness(1.15);transform:translateY(-1px)}.t{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(16px);margin:10px 0 22px}table{width:100%;border-collapse:collapse;min-width:560px}td,th{padding:13px 12px;border-bottom:1px solid var(--line);text-align:right}th{color:var(--accent);font-weight:700;background:#ffffff08}tr:last-child td{border-bottom:0}td form{display:inline-flex;margin:0;padding:0;border:0;background:none}.m{background:#153e3b;border:1px solid #3c8f7e;color:#e5fff8;padding:12px 16px;border-radius:12px}
-body:has(form input[name=pw][type=password]){max-width:520px;display:flex;flex-direction:column;justify-content:center}body:has(form input[name=pw][type=password]) h2{font-size:2rem}body:has(form input[name=pw][type=password]) form{padding:24px;background:var(--panel);backdrop-filter:blur(20px);box-shadow:0 20px 70px #0005}body:has(form input[name=pw][type=password]) input{width:calc(100% - 10px);padding:14px}body:has(form input[name=pw][type=password]) button{width:calc(100% - 10px);padding:14px}
-@media(max-width:640px){body{padding:14px 10px}nav{gap:4px}nav a{padding:7px;font-size:.9rem}input,select,button{width:100%;margin:5px 0}td form button{width:auto}}
+:root{color-scheme:dark;--bg:#07111f;--panel:rgba(15,29,47,.82);--line:rgba(255,255,255,.11);--mint:#72e0c3;--muted:#a8b8ca;--white:#f2f7fc}
+*{box-sizing:border-box}
+body{font-family:'IBM Plex Sans Arabic',sans-serif;margin:0;min-height:100vh;color:var(--white);background:radial-gradient(ellipse at 10% 10%,#145b62 0,transparent 34%),radial-gradient(ellipse at 90% 85%,#303d78 0,transparent 38%),linear-gradient(135deg,#07111f,#102238 58%,#091725);background-attachment:fixed}
+.wrap{max-width:1180px;margin:auto;padding:28px 18px 60px}
+nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:13px 16px;margin-bottom:24px;border:1px solid var(--line);border-radius:20px;background:var(--panel);backdrop-filter:blur(18px);box-shadow:0 18px 50px #0003}
+.brand{font-weight:700;color:var(--mint);margin-left:auto;font-size:1.05rem}
+nav a{color:#dce9f5;text-decoration:none;padding:9px 12px;border-radius:11px;font-size:.94rem}
+nav a:hover{background:#ffffff12;color:var(--mint)}
+.hero{padding:25px 26px;border:1px solid var(--line);border-radius:22px;background:linear-gradient(120deg,#ffffff0c,#ffffff04);margin-bottom:22px}
+.eyebrow{color:var(--mint);font-size:.85rem;font-weight:700}
+h1{font-size:clamp(1.5rem,4vw,2.15rem);margin:7px 0}
+h2{font-size:1.2rem;margin:26px 0 13px}
+.sub{color:var(--muted);margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:13px;margin:16px 0 24px}
+.stat,.panel{border:1px solid var(--line);border-radius:18px;background:var(--panel);backdrop-filter:blur(16px);padding:17px}
+.stat small{display:block;color:var(--muted)}
+.stat strong{display:block;font-size:1.7rem;margin-top:5px;color:var(--mint)}
+form{margin:10px 0;padding:16px;border:1px solid var(--line);border-radius:17px;background:#ffffff08}
+input,select,button{font:inherit;padding:11px 13px;margin:5px;border:1px solid var(--line);border-radius:11px;color:var(--white);background:#14283d;max-width:100%}
+input::placeholder{color:#91a5b9}
+button{background:linear-gradient(135deg,#168b79,#176a82);border:0;font-weight:700;cursor:pointer;transition:.18s}
+button:hover{filter:brightness(1.14);transform:translateY(-1px)}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:17px;background:var(--panel);margin:10px 0 22px}
+table{width:100%;border-collapse:collapse;min-width:620px}
+td,th{padding:13px 12px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
+th{color:var(--mint);font-weight:700;background:#ffffff08}
+tr:last-child td{border-bottom:0}
+td form{display:inline-flex;gap:4px;margin:0;padding:0;border:0;background:none}
+td form button{padding:7px 10px;margin:2px}
+.msg{padding:12px 15px;border:1px solid #397f70;background:#123b38;border-radius:12px;color:#e3fff7}
+.muted{color:var(--muted)}
+.login{max-width:510px;margin:8vh auto;padding:20px}
+.login .hero{text-align:center;padding:30px}
+.login form{padding:22px;background:var(--panel);box-shadow:0 22px 70px #0005}
+.login input,.login button{width:calc(100% - 10px);padding:14px;margin:5px}
+.login nav{display:none}
+@media(max-width:650px){.wrap{padding:14px 10px 40px}nav{gap:3px}.brand{width:100%;margin:0 0 5px}nav a{padding:8px;font-size:.88rem}input,select,button{width:100%;margin:5px 0}td form button{width:auto}}
 </style>
-{% if g.u %}<nav><a href=/>النقاط</a><a href=/leaves>الإجازات</a><a href=/hiring>سجل التوظيف</a>
-{% if g.u.role=='admin' %}<a href=/users>الحسابات</a>{% endif %}<a href=/logout>خروج ({{g.u.name}})</a></nav>{% endif %}
-{% for m in get_flashed_messages() %}<p class=m>{{m}}</p>{% endfor %}"""
-TOKEN = "<input type=hidden name=csrf value={{session.csrf}}>"
+</head>
+<body>
+<div class="wrap {% if not g.u %}login{% endif %}">
+{% if g.u %}
+<nav><span class="brand">بوابة إدارة التوظيف</span>
+<a href="/">الرئيسية</a><a href="/leaves">الإجازات</a><a href="/hiring">سجل التوظيف</a>
+{% if can_manage() %}<a href="/users">إدارة الحسابات</a>{% endif %}
+<a href="/logout">خروج · {{g.u.name}}</a></nav>
+{% endif %}
+{% for m in get_flashed_messages() %}<p class="msg">{{m}}</p>{% endfor %}
+"""
 
-def page(body, **k):
-    return render_template_string(PAGE + body.replace("<form method=post>", "<form method=post>" + TOKEN), **k)
+
+def page(body, **kwargs):
+    token = '<input type="hidden" name="csrf" value="{{session.csrf}}">'
+    body = body.replace('<form method=post>', '<form method=post>' + token)
+    body = body.replace('<form method="post">', '<form method="post">' + token)
+    return render_template_string(
+        PAGE + body + "</div></body></html>",
+        can_manage=can_manage, can_record=can_record, **kwargs
+    )
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if g.u:
+        return redirect("/")
     if request.method == "POST":
-        username = request.form.get("name", "").strip()
+        name = request.form.get("name", "").strip()
         password = request.form.get("pw", "")
-
-        r = q("SELECT * FROM users WHERE name=?", username)
-        password_match = bool(r and check_password_hash(r[0]["pw"], password))
-
-        # لا نسجل كلمة المرور أو أي بيانات سرية في السجلات.
-        app.logger.info(
-            "Login diagnostic: user_found=%s password_match=%s",
-            bool(r), password_match
-        )
-
-        if password_match:
+        user = one("SELECT * FROM users WHERE name=%s", name)
+        if user and check_password_hash(user["pw"], password):
             session.clear()
-            session["uid"] = r[0]["id"]
+            session["uid"] = user["id"]
             return redirect("/")
+        flash("اسم المستخدم أو كلمة المرور غير صحيحة")
+    return page("""
+    <div class="hero"><div class="eyebrow">PRIVATE HR PORTAL</div>
+    <h1>مرحبًا بك</h1><p class="sub">سجّل الدخول إلى بوابة إدارة التوظيف</p></div>
+    <form method=post><input name=name placeholder="اسم المستخدم" autocomplete="username" required>
+    <input name=pw type=password placeholder="كلمة المرور" autocomplete="current-password" required>
+    <button>تسجيل الدخول</button></form>
+    """)
 
-        flash("الاسم أو كلمة المرور غير صحيحة")
-
-    return page("<h2>تسجيل الدخول</h2><form method=post><input name=name placeholder=الاسم required><input name=pw type=password placeholder='كلمة المرور' required><button>دخول</button></form>")
 
 @app.route("/logout")
 def logout():
-    session.clear(); return redirect("/login")
+    session.clear()
+    return redirect("/login")
+
 
 @app.route("/", methods=["GET", "POST"])
 def home():
     u, f = g.u, request.form
-    admin = u["role"] == "admin"; recorder = admin or u["recorder"]
+    manager = can_manage()
+    recorder = can_record()
     if request.method == "POST":
-        do = f["do"]
-        if do == "deduct" and admin:
+        action = f.get("do")
+        if action == "deduct" and manager:
             try:
-                target = int(f.get("uid", "0")); pts = int(f.get("pts", "0")); reason = f.get("reason", "").strip()
+                target = int(f.get("uid", "0"))
+                pts = int(f.get("pts", "0"))
             except ValueError:
-                target, pts, reason = 0, 0, ""
-            target_user = q("SELECT id FROM users WHERE id=? AND role='supervisor'", target)
+                target, pts = 0, 0
+            reason = f.get("reason", "").strip()
+            target_user = one("SELECT id FROM users WHERE id=%s AND role='supervisor'", target)
             if target_user and pts > 0 and reason and pts <= balance(target)[2]:
-                run("INSERT INTO deductions(uid,pts,reason,by,day,month) VALUES(?,?,?,?,?,?)", target, pts, reason, u["name"], now().date().isoformat(), month())
+                run(
+                    'INSERT INTO deductions(uid,pts,reason,"by",day,month) VALUES(%s,%s,%s,%s,%s,%s)',
+                    target, pts, reason, u["name"], now().date().isoformat(), month()
+                )
                 flash("تم خصم النقاط وتسجيل السبب")
             else:
-                flash("تعذر الخصم: تحقق من المشرف والرصيد وعدد النقاط والسبب")
-        elif do == "add" and recorder:
-            shifts = 2 if f["shifts"] == "2" else 1
+                flash("تعذر الخصم؛ تحقق من المشرف والرصيد والسبب")
+        elif action == "add" and recorder:
+            shifts = 2 if f.get("shifts") == "2" else 1
             try:
-                date.fromisoformat(f["day"])
-                run("INSERT INTO points(uid,day,shifts,pts,by) SELECT id,?,?,?,? FROM users WHERE id=? AND role='supervisor'",
-                    f["day"], shifts, 3 if shifts == 2 else 1, u["name"], f["uid"])
-                flash("تم الرصد")
-            except sqlite3.IntegrityError: flash("هذا اليوم مرصود لهذا المشرف من قبل")
-        elif do == "spend" and u["role"] == "supervisor":
-            kind = f["kind"]
-            if kind not in SPEND: abort(400)
-            pts = SPEND[kind][1] or f.get("pts", 0, type=int)
+                date.fromisoformat(f.get("day", ""))
+                run(
+                    "INSERT INTO points(uid,day,shifts,pts,\"by\") SELECT id,%s,%s,%s,%s FROM users WHERE id=%s AND role='supervisor' ON CONFLICT(uid,day) DO NOTHING",
+                    f["day"], shifts, 3 if shifts == 2 else 1, u["name"], int(f["uid"])
+                )
+                flash("تم تسجيل الرصد أو أن اليوم مسجل مسبقًا")
+            except (ValueError, KeyError):
+                flash("تحقق من بيانات الرصد")
+        elif action == "spend" and u["role"] == "supervisor":
+            kind = f.get("kind")
+            if kind not in SPEND:
+                abort(400)
+            try:
+                pts = SPEND[kind][1] or int(f.get("pts", "0"))
+            except ValueError:
+                pts = 0
             if 0 < pts <= balance(u["id"])[2]:
-                run("INSERT INTO spend(uid,kind,pts,month) VALUES(?,?,?,?)", u["id"], kind, pts, month()); flash("تم رفع الطلب")
-            else: flash("رصيدك لا يكفي")
-        elif do in ("ok", "no") and admin:
-            r = q("SELECT * FROM spend WHERE id=? AND status='pending' AND month=?", f["id"], month())
-            if r and (do == "no" or r[0]["pts"] <= balance(r[0]["uid"])[2]):
-                run("UPDATE spend SET status=? WHERE id=?", do, f["id"])
-            else: flash("لا يمكن قبول الطلب: الرصيد لا يكفي")
+                run("INSERT INTO spend(uid,kind,pts,month) VALUES(%s,%s,%s,%s)", u["id"], kind, pts, month())
+                flash("تم رفع طلب الصرف")
+            else:
+                flash("رصيدك لا يكفي أو عدد النقاط غير صحيح")
+        elif action in ("ok", "no") and manager:
+            req = one("SELECT * FROM spend WHERE id=%s AND status='pending' AND month=%s", f.get("id", type=int), month())
+            if req and (action == "no" or req["pts"] <= balance(req["uid"])[2]):
+                run("UPDATE spend SET status=%s WHERE id=%s", action, req["id"])
+                flash("تم تحديث حالة الطلب")
+            else:
+                flash("لا يمكن قبول الطلب؛ تحقق من الرصيد")
         return redirect("/")
-    sups = q("SELECT * FROM users WHERE role='supervisor'")
-    shown = sups if recorder else [x for x in sups if x["id"] == u["id"]]
-    where, a = ("", []) if admin else (" AND s.uid=?", [u["id"]])
-    reqs = q("SELECT s.*,u.name FROM spend s JOIN users u ON u.id=s.uid WHERE month=?" + where + " ORDER BY s.id DESC", month(), *a)
-    log = q("SELECT p.*,u.name FROM points p JOIN users u ON u.id=p.uid WHERE substr(day,1,7)=?" + ("" if recorder else " AND p.uid=?") + " ORDER BY day DESC", month(), *([] if recorder else [u["id"]]))
-    deduction_rows = q("SELECT d.*,u.name FROM deductions d JOIN users u ON u.id=d.uid WHERE d.month=? ORDER BY d.id DESC", month()) if admin else []
-    return page("""{% if recorder %}<h2>رصد الحضور</h2><form method=post><input type=hidden name=do value=add>
-<select name=uid required>{% for s in sups %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
-<input type=date name=day value={{today}} required><select name=shifts><option value=1>فترة (نقطة)</option><option value=2>فترتين (3 نقاط)</option></select><button>رصد</button></form>{% endif %}
-<h2>أرصدة شهر {{m}}</h2><div class=t><table><tr><th>المشرف<th>المكتسبة<th>المصروفة<th>المتبقي</tr>
-{% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}<td>{{b[0]}}<td>{{b[1]}} (منها خصم {{deduction_total(s.id)}})<td><b>{{b[2]}}</b></tr>{% endfor %}</table></div>
-{% if admin %}<h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct><select name=uid required>{% for s in sups %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select><input type=number name=pts min=1 placeholder="عدد النقاط" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>{% endif %}
-{% if admin %}<h2>سجل خصومات المدير</h2><div class=t><table><tr><th>المشرف<th>النقاط<th>السبب<th>بواسطة<th>التاريخ</tr>{% for d in deduction_rows %}<tr><td>{{d.name}}<td>{{d.pts}}<td>{{d.reason}}<td>{{d.by}}<td>{{d.day}}</tr>{% else %}<tr><td colspan=5>لا توجد خصومات هذا الشهر</td></tr>{% endfor %}</table></div>{% endif %}
-{% if g.u.role=='supervisor' %}<h2>طلب صرف</h2><form method=post><input type=hidden name=do value=spend>
-<select name=kind>{% for k,v in SPEND.items() %}<option value={{k}}>{{v[0]}}{% if v[1] %} ({{v[1]}}){% else %} (100,000 للنقطة){% endif %}</option>{% endfor %}</select>
-<input type=number min=1 name=pts placeholder="عدد النقاط للمكافأة"><button>رفع الطلب</button></form>{% endif %}
-<h2>طلبات الصرف</h2><div class=t><table>{% for r in reqs %}<tr><td>{{r.name}}<td>{{SPEND[r.kind][0]}}{% if r.kind=='cash' %}: {{"{:,}".format(r.pts*100000)}}{% endif %}<td>{{r.pts}} نقطة<td>{{STATES[r.status]}}
-<td>{% if g.u.role=='admin' and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% endif %}</tr>{% else %}<tr><td>لا توجد طلبات</tr>{% endfor %}</table></div>
-<h2>سجل الرصد</h2><div class=t><table>{% for p in log %}<tr><td>{{p.day}}<td>{{p.name}}<td>{{p.pts}} نقطة<td>رصدها {{p.by}}</tr>{% endfor %}</table></div>""",
-        recorder=recorder, sups=sups, shown=shown, reqs=reqs, log=log, deduction_rows=deduction_rows, balance=balance, deduction_total=deduction_total, SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
+
+    supervisors = q("SELECT * FROM users WHERE role='supervisor' ORDER BY name")
+    shown = supervisors if recorder else ([x for x in supervisors if x["id"] == u["id"]])
+    where = "" if manager else " AND s.uid=%s"
+    args = (month(),) if manager else (month(), u["id"])
+    requests = q(
+        "SELECT s.*,u.name FROM spend s JOIN users u ON u.id=s.uid WHERE s.month=%s" +
+        where + " ORDER BY s.id DESC", *args
+    )
+    log_where = "" if recorder else " AND p.uid=%s"
+    log_args = (month(),) if recorder else (month(), u["id"])
+    logs = q(
+        "SELECT p.*,u.name FROM points p JOIN users u ON u.id=p.uid "
+        "WHERE LEFT(p.day,7)=%s" + log_where + " ORDER BY p.day DESC", *log_args
+    )
+    deductions = q(
+        'SELECT d.*,u.name FROM deductions d JOIN users u ON u.id=d.uid WHERE d.month=%s ORDER BY d.id DESC',
+        month()
+    ) if manager else []
+    return page("""
+    <div class="hero"><div class="eyebrow">لوحة التحكم · {{m}}</div>
+    <h1>أهلًا، {{g.u.name}}</h1><p class="sub">إدارة النقاط والطلبات وسجل العمل من مكان واحد.</p></div>
+    {% if g.u.role=='supervisor' %}
+    {% set my=balance(g.u.id) %}
+    <div class="grid"><div class="stat"><small>النقاط المكتسبة</small><strong>{{my[0]}}</strong></div>
+    <div class="stat"><small>المصروف والمخصوم</small><strong>{{my[1]}}</strong></div>
+    <div class="stat"><small>الرصيد المتبقي</small><strong>{{my[2]}}</strong></div></div>
+    {% endif %}
+    {% if recorder %}<h2>رصد الحضور</h2><form method=post><input type=hidden name=do value=add>
+    <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
+    <input type=date name=day value={{today}} required><select name=shifts><option value=1>فترة · نقطة واحدة</option><option value=2>فترتان · 3 نقاط</option></select><button>تسجيل الرصد</button></form>{% endif %}
+    <h2>أرصدة المشرفين</h2><div class=table-wrap><table><tr><th>المشرف</th><th>المكتسبة</th><th>المصروفة والمخصومة</th><th>المتبقي</th></tr>
+    {% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}</td><td>{{b[0]}}</td><td>{{b[1]}} (خصومات {{deduction_total(s.id)}})</td><td><b>{{b[2]}}</b></td></tr>{% else %}<tr><td colspan=4>لا توجد بيانات للعرض</td></tr>{% endfor %}</table></div>
+    {% if manager %}<h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct>
+    <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
+    <input type=number name=pts min=1 placeholder="عدد النقاط" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>
+    <h2>سجل الخصومات</h2><div class=table-wrap><table><tr><th>المشرف</th><th>النقاط</th><th>السبب</th><th>بواسطة</th><th>التاريخ</th></tr>
+    {% for d in deductions %}<tr><td>{{d.name}}</td><td>{{d.pts}}</td><td>{{d.reason}}</td><td>{{d.by}}</td><td>{{d.day}}</td></tr>{% else %}<tr><td colspan=5>لا توجد خصومات هذا الشهر</td></tr>{% endfor %}</table></div>{% endif %}
+    {% if g.u.role=='supervisor' %}<h2>طلب صرف</h2><form method=post><input type=hidden name=do value=spend>
+    <select name=kind>{% for k,v in SPEND.items() %}<option value={{k}}>{{v[0]}}{% if v[1] %} · {{v[1]}} نقاط{% else %} · مكافأة مالية{% endif %}</option>{% endfor %}</select>
+    <input type=number min=1 name=pts placeholder="عدد النقاط للمكافأة"><button>رفع الطلب</button></form>{% endif %}
+    <h2>طلبات الصرف</h2><div class=table-wrap><table><tr><th>المشرف</th><th>الطلب</th><th>النقاط</th><th>الحالة</th><th>الإجراء</th></tr>
+    {% for r in requests %}<tr><td>{{r.name}}</td><td>{{SPEND[r.kind][0]}}{% if r.kind=='cash' %} · {{'{:,}'.format(r.pts*100000)}}{% endif %}</td><td>{{r.pts}}</td><td>{{STATES[r.status]}}</td><td>{% if can_manage() and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% else %}—{% endif %}</td></tr>{% else %}<tr><td colspan=5>لا توجد طلبات</td></tr>{% endfor %}</table></div>
+    <h2>سجل الرصد</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>المشرف</th><th>النقاط</th><th>بواسطة</th></tr>{% for p in logs %}<tr><td>{{p.day}}</td><td>{{p.name}}</td><td>{{p.pts}}</td><td>{{p.by}}</td></tr>{% else %}<tr><td colspan=4>لا يوجد رصد هذا الشهر</td></tr>{% endfor %}</table></div>
+    """, recorder=recorder, supervisors=supervisors, shown=shown, requests=requests,
+       logs=logs, deductions=deductions, balance=balance, deduction_total=deduction_total,
+       SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
+
 
 @app.route("/leaves", methods=["GET", "POST"])
 def leaves():
     u, f = g.u, request.form
-    admin = u["role"] == "admin"
+    manager = can_manage()
     if request.method == "POST":
-        if f["do"] == "add":
-            try: ok = date.fromisoformat(f["start"]) <= date.fromisoformat(f["end"])
-            except ValueError: ok = False
+        if f.get("do") == "add":
+            try:
+                valid = date.fromisoformat(f["start"]) <= date.fromisoformat(f["end"])
+            except (ValueError, KeyError):
+                valid = False
             link = f.get("link", "").strip()
-            if ok and (not link or link.startswith("https://")):
-                run("INSERT INTO leaves(uid,start,end,link) VALUES(?,?,?,?)", u["id"], f["start"], f["end"], link); flash("تم رفع الطلب")
-            else: flash("تأكد من التواريخ، والرابط يبدأ بـ https://")
-        elif admin and f["do"] in ("ok", "no"):
-            run("UPDATE leaves SET status=? WHERE id=? AND status='pending'", f["do"], f["id"])
+            if valid and (not link or link.startswith("https://")):
+                run("INSERT INTO leaves(uid,start,\"end\",link) VALUES(%s,%s,%s,%s)",
+                    u["id"], f["start"], f["end"], link)
+                flash("تم رفع طلب الإجازة")
+            else:
+                flash("تحقق من التواريخ والرابط")
+        elif manager and f.get("do") in ("ok", "no"):
+            run("UPDATE leaves SET status=%s WHERE id=%s AND status='pending'",
+                f["do"], f.get("id", type=int))
+            flash("تم تحديث الطلب")
         return redirect("/leaves")
+
     today = now().date()
-    base = "SELECT l.*,u.name FROM leaves l JOIN users u ON u.id=l.uid "
-    board = q(base + "WHERE status='ok' AND end>=? ORDER BY start", today.isoformat())
-    mine = q(base + ("WHERE status='pending'" if admin else "WHERE uid=? ORDER BY l.id DESC"), *([] if admin else [u["id"]]))
-    def left(l):
-        s, e = date.fromisoformat(l["start"]), date.fromisoformat(l["end"])
-        return f"تبدأ بعد {(s-today).days} يوم" if s > today else f"باقي {(e-today).days+1} يوم"
-    return page("""<h2>طلب إجازة</h2><form method=post><input type=hidden name=do value=add>من <input type=date name=start required> إلى <input type=date name=end required>
-<input name=link placeholder="رابط ديسكورد (اختياري)"><button>رفع الطلب</button></form>
-<h2>{{'طلبات تنتظر قرارك' if g.u.role=='admin' else 'طلباتي (هنا يظهر القبول أو الرفض)'}}</h2><div class=t><table>
-{% for l in mine %}<tr><td>{{l.name}}<td>{{l.start}} إلى {{l.end}}<td>{% if l.link %}<a href="{{l.link}}" target=_blank rel=noopener>الرابط</a>{% endif %}<td>{{STATES[l.status]}}
-<td>{% if g.u.role=='admin' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{l.id}}><button>{{t}}</button></form>{% endfor %}{% endif %}</tr>{% else %}<tr><td>لا توجد طلبات</tr>{% endfor %}</table></div>
-<h2>الإجازات الحالية والقادمة</h2><div class=t><table><tr><th>الاسم<th>البداية<th>النهاية<th>المتبقي</tr>
-{% for l in board %}<tr><td>{{l.name}}<td>{{l.start}}<td>{{l.end}}<td>{{left(l)}}</tr>{% endfor %}</table></div>""", mine=mine, board=board, left=left, STATES=STATES)
+    base = 'SELECT l.*,u.name FROM leaves l JOIN users u ON u.id=l.uid '
+    board = q(base + "WHERE l.status='ok' AND l.\"end\">=%s ORDER BY l.start", today.isoformat())
+    if manager:
+        mine = q(base + "WHERE l.status='pending' ORDER BY l.id DESC")
+    else:
+        mine = q(base + "WHERE l.uid=%s ORDER BY l.id DESC", u["id"])
+
+    def left(item):
+        start = date.fromisoformat(item["start"])
+        end = date.fromisoformat(item["end"])
+        return f"تبدأ بعد {(start-today).days} يوم" if start > today else f"باقي {(end-today).days+1} يوم"
+
+    return page("""
+    <div class=hero><div class=eyebrow>الإجازات</div><h1>طلبات الإجازة</h1><p class=sub>رفع الطلبات ومتابعة الموافقات.</p></div>
+    <h2>طلب إجازة جديد</h2><form method=post><input type=hidden name=do value=add>
+    من <input type=date name=start required> إلى <input type=date name=end required>
+    <input name=link placeholder="رابط ديسكورد (اختياري)"><button>رفع الطلب</button></form>
+    <h2>{{'طلبات تنتظر قرارك' if can_manage() else 'طلباتي'}}</h2><div class=table-wrap><table><tr><th>الاسم</th><th>الفترة</th><th>الرابط</th><th>الحالة</th><th>الإجراء</th></tr>
+    {% for l in mine %}<tr><td>{{l.name}}</td><td>{{l.start}} إلى {{l.end}}</td><td>{% if l.link %}<a href="{{l.link}}" target=_blank rel=noopener>فتح الرابط</a>{% else %}—{% endif %}</td><td>{{STATES[l.status]}}</td><td>{% if can_manage() and l.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{l.id}}><button>{{t}}</button></form>{% endfor %}{% else %}—{% endif %}</td></tr>{% else %}<tr><td colspan=5>لا توجد طلبات</td></tr>{% endfor %}</table></div>
+    <h2>الإجازات الحالية والقادمة</h2><div class=table-wrap><table><tr><th>الاسم</th><th>البداية</th><th>النهاية</th><th>المدة</th></tr>
+    {% for l in board %}<tr><td>{{l.name}}</td><td>{{l.start}}</td><td>{{l.end}}</td><td>{{left(l)}}</td></tr>{% else %}<tr><td colspan=4>لا توجد إجازات معتمدة</td></tr>{% endfor %}</table></div>
+    """, mine=mine, board=board, left=left, STATES=STATES)
+
 
 @app.route("/hiring", methods=["GET", "POST"])
 def hiring():
     u, f = g.u, request.form
+    manager = can_manage()
+    supervisor = u["role"] == "supervisor"
     if request.method == "POST":
         if f.get("do") == "review":
-            if u["role"] != "supervisor": abort(403)
+            if not (manager or supervisor):
+                abort(403)
             decision = f.get("decision")
-            if decision not in ("yes", "no"): abort(400)
-            run("UPDATE hiring SET review=?, review_by=?, review_day=? WHERE id=? AND review='pending'", decision, u["name"], now().date().isoformat(), f.get("id", type=int))
-            flash("تم تسجيل التقييم" if q("SELECT changes()")[0][0] else "سبق تقييم هذا الطلب")
+            if decision not in ("yes", "no"):
+                abort(400)
+            count = run(
+                "UPDATE hiring SET review=%s,review_by=%s,review_day=%s WHERE id=%s AND review='pending'",
+                decision, u["name"], now().date().isoformat(), f.get("id", type=int)
+            )
+            flash("تم تسجيل التقييم" if count else "سبق تقييم هذا الطلب")
             return redirect("/hiring")
-        v = [f.get(k, "").strip() for k in ("cand", "discord", "interviewer", "supervisor", "state", "reason")]
-        if all(v) and v[1].isdigit() and 17 <= len(v[1]) <= 20 and v[4] in CANDIDATE:
-            run("INSERT INTO hiring(cand,discord,interviewer,supervisor,state,reason,uid,day) VALUES(?,?,?,?,?,?,?,?)", *v, u["id"], now().date().isoformat()); flash("تم الحفظ")
-        else: flash("عبّئ كل الخانات، ومعرّف ديسكورد من 17 إلى 20 رقمًا")
+
+        values = [f.get(k, "").strip() for k in
+                  ("cand", "discord", "interviewer", "supervisor", "state", "reason")]
+        if all(values) and values[1].isdigit() and 17 <= len(values[1]) <= 20 and values[4] in CANDIDATE:
+            run(
+                "INSERT INTO hiring(cand,discord,interviewer,supervisor,state,reason,uid,day) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
+                *values, u["id"], now().date().isoformat()
+            )
+            flash("تم حفظ سجل المقابلة")
+        else:
+            flash("عبّئ جميع الخانات وتأكد من معرّف ديسكورد")
         return redirect("/hiring")
-    admin = u["role"] == "admin"
-    supervisor = u["role"] == "supervisor"
-    rows = q("SELECT h.*,u.name AS employee_name FROM hiring h JOIN users u ON u.id=h.uid" + ("" if (admin or supervisor) else " WHERE h.uid=?") + " ORDER BY h.id DESC", *([] if (admin or supervisor) else [u["id"]]))
-    return page("""<h2>تسجيل مقابلة</h2><form method=post><input name=cand placeholder="اسم المتقدم" required><input name=discord placeholder="Copy ID المتقدم" required>
-<input name=interviewer placeholder="موظف المقابلة" required><input name=supervisor placeholder="مشرف التوظيف" required>
-<select name=state>{% for s in C %}<option>{{s}}</option>{% endfor %}</select><input name=reason placeholder="السبب" required><button>حفظ المقابلة</button></form>
-<div class=t><table><tr><th>التاريخ<th>رافع الطلب<th>المتقدم<th>Copy ID<th>المقابِل<th>المشرف<th>الحالة<th>السبب<th>تقييم المشرف</tr>
-{% for r in rows %}<tr><td>{{r.day}}<td>{{r.employee_name}}<td>{{r.cand}}<td>{{r.discord}}<td>{{r.interviewer}}<td>{{r.supervisor}}<td>{{r.state}}<td>{{r.reason}}<td>{% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار تقييم المشرف{% endif %}{% if supervisor and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>{% elif r.review_by %}<small>بواسطة {{r.review_by}} - {{r.review_day}}</small>{% endif %}</td></tr>{% else %}<tr><td colspan=9>لا توجد طلبات</td></tr>{% endfor %}</table></div>""", rows=rows, C=CANDIDATE, supervisor=supervisor)
+
+    if manager or supervisor:
+        rows = q("SELECT h.*,u.name AS employee_name FROM hiring h JOIN users u ON u.id=h.uid ORDER BY h.id DESC")
+    else:
+        rows = q("SELECT h.*,u.name AS employee_name FROM hiring h JOIN users u ON u.id=h.uid WHERE h.uid=%s ORDER BY h.id DESC", u["id"])
+
+    return page("""
+    <div class=hero><div class=eyebrow>سجل التوظيف</div><h1>تسجيل ومراجعة المقابلات</h1><p class=sub>كل طلب يظهر للمشرفين والمدير لمراجعته.</p></div>
+    <h2>تسجيل مقابلة جديدة</h2><form method=post><input name=cand placeholder="اسم المتقدم" required>
+    <input name=discord placeholder="معرّف ديسكورد" required><input name=interviewer placeholder="موظف المقابلة" required>
+    <input name=supervisor placeholder="مشرف التوظيف" required><select name=state>{% for s in C %}<option>{{s}}</option>{% endfor %}</select>
+    <input name=reason placeholder="السبب" required><button>حفظ المقابلة</button></form>
+    <h2>السجلات</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>رافع الطلب</th><th>المتقدم</th><th>المعرّف</th><th>المقابِل</th><th>المشرف</th><th>الحالة</th><th>السبب</th><th>تقييم المراجعة</th></tr>
+    {% for r in rows %}<tr><td>{{r.day}}</td><td>{{r.employee_name}}</td><td>{{r.cand}}</td><td>{{r.discord}}</td><td>{{r.interviewer}}</td><td>{{r.supervisor}}</td><td>{{r.state}}</td><td>{{r.reason}}</td><td>
+    {% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار التقييم{% endif %}
+    {% if (supervisor or can_manage()) and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>
+    {% elif r.review_by %}<small class=muted>بواسطة {{r.review_by}} · {{r.review_day}}</small>{% endif %}</td></tr>
+    {% else %}<tr><td colspan=9>لا توجد سجلات</td></tr>{% endfor %}</table></div>
+    """, rows=rows, C=CANDIDATE, supervisor=supervisor)
+
 
 @app.route("/users", methods=["GET", "POST"])
 def users():
-    if g.u["role"] != "admin": abort(403)
+    if not can_manage():
+        abort(403)
     f = request.form
     if request.method == "POST":
-        if f["do"] == "add" and f["role"] in ("supervisor", "employee") and len(f["pw"]) >= 6:
-            try: run("INSERT INTO users(name,pw,role) VALUES(?,?,?)", f["name"].strip(), hpw(f["pw"]), f["role"])
-            except sqlite3.IntegrityError: flash("الاسم مستخدم")
-        elif f["do"] == "toggle":
-            run("UPDATE users SET recorder=1-recorder WHERE id=?", f["id"])
-        else: flash("كلمة المرور 6 خانات على الأقل")
+        action = f.get("do")
+        if action == "add":
+            role = f.get("role")
+            allowed = ("manager", "supervisor", "employee") if is_admin() else ("supervisor", "employee")
+            name = f.get("name", "").strip()
+            password = f.get("pw", "")
+            if role in allowed and name and len(password) >= 8:
+                try:
+                    run("INSERT INTO users(name,pw,role) VALUES(%s,%s,%s)",
+                        name, generate_password_hash(password), role)
+                    flash("تم إنشاء الحساب")
+                except psycopg.errors.UniqueViolation:
+                    db().rollback()
+                    flash("اسم المستخدم مستخدم من قبل")
+            else:
+                flash("تحقق من البيانات؛ كلمة المرور يجب ألا تقل عن 8 خانات")
+        elif action == "toggle":
+            user_id = f.get("id", type=int)
+            target = one("SELECT * FROM users WHERE id=%s", user_id)
+            if target and target["role"] in ("supervisor", "employee"):
+                run("UPDATE users SET recorder=CASE WHEN recorder=1 THEN 0 ELSE 1 END WHERE id=%s", user_id)
+                flash("تم تحديث صلاحية الرصد")
+        else:
+            flash("تعذر تنفيذ العملية")
         return redirect("/users")
-    return page("""<h2>حساب جديد</h2><form method=post><input type=hidden name=do value=add><input name=name placeholder=الاسم required>
-<input name=pw placeholder="كلمة المرور" required><select name=role><option value=supervisor>مشرف</option><option value=employee>موظف</option></select><button>إضافة</button></form>
-<div class=t><table>{% for x in rows %}<tr><td>{{x.name}}<td>{{ROLES[x.role]}}<td>{% if x.role!='admin' %}<form method=post><input type=hidden name=do value=toggle><input type=hidden name=id value={{x.id}}>
-<button>{{'سحب صلاحية الرصد' if x.recorder else 'إعطاء صلاحية الرصد'}}</button></form>{% endif %}</tr>{% endfor %}</table></div>""", rows=q("SELECT * FROM users"), ROLES=ROLES)
 
-init()
+    rows = q("SELECT * FROM users ORDER BY id")
+    return page("""
+    <div class=hero><div class=eyebrow>إدارة الصلاحيات</div><h1>الحسابات والمستخدمون</h1><p class=sub>الأدمن يمتلك جميع الصلاحيات، والمدير يدير الحسابات التشغيلية.</p></div>
+    <h2>إنشاء حساب جديد</h2><form method=post><input type=hidden name=do value=add>
+    <input name=name placeholder="اسم المستخدم" required><input name=pw type=password placeholder="كلمة المرور · 8 خانات على الأقل" required>
+    <select name=role>{% if is_admin() %}<option value=manager>مدير</option>{% endif %}<option value=supervisor>مشرف</option><option value=employee>موظف</option></select><button>إنشاء الحساب</button></form>
+    <h2>الحسابات الحالية</h2><div class=table-wrap><table><tr><th>اسم المستخدم</th><th>الصلاحية</th><th>صلاحية الرصد</th></tr>
+    {% for x in rows %}<tr><td>{{x.name}}</td><td>{{ROLES.get(x.role,x.role)}}</td><td>
+    {% if x.role in ('supervisor','employee') %}<form method=post><input type=hidden name=do value=toggle><input type=hidden name=id value={{x.id}}><button>{{'سحب صلاحية الرصد' if x.recorder else 'منح صلاحية الرصد'}}</button></form>{% else %}—{% endif %}
+    </td></tr>{% endfor %}</table></div>
+    """, rows=rows, ROLES=ROLES, is_admin=is_admin)
+
+
+@app.errorhandler(403)
+def forbidden(_):
+    return page('<div class=hero><h1>غير مصرح</h1><p class=sub>ليس لديك صلاحية للوصول إلى هذه الصفحة.</p><a href="/">العودة للرئيسية</a></div>'), 403
+
+
+@app.errorhandler(404)
+def not_found(_):
+    return page('<div class=hero><h1>الصفحة غير موجودة</h1><a href="/">العودة للرئيسية</a></div>'), 404
+
+
+init_db()
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")), debug=False)
