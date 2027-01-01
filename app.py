@@ -3,6 +3,7 @@
 """
 import os
 import secrets
+import re
 from datetime import datetime, date, timedelta, timezone
 from io import BytesIO
 
@@ -312,8 +313,13 @@ td form button{padding:7px 10px;margin:2px}
 
 def page(body, **kwargs):
     token = '<input type="hidden" name="csrf" value="{{session.csrf}}">'
-    body = body.replace('<form method=post>', '<form method=post>' + token)
-    body = body.replace('<form method="post">', '<form method="post">' + token)
+    # Add CSRF token to every POST form, including forms with onsubmit/classes/other attributes.
+    def add_csrf(match):
+        opening = match.group(0)
+        if re.search(r'name=["\']csrf["\']', opening):
+            return opening
+        return opening + token
+    body = re.sub(r'<form\b(?=[^>]*\bmethod\s*=\s*["\']?post\b)[^>]*>', add_csrf, body, flags=re.I)
     context = {
         "can_manage": can_manage,
         "can_record": can_record,
@@ -365,7 +371,8 @@ def home():
     return page("""
     <section class="hero dashboard-hero">
       <div class="hero-copy"><div class="eyebrow">بوابة إدارة التوظيف · {{m}}</div>
-      <h1>مرحبًا بك، {{g.u.name}}</h1>
+      <h1>مرحبًا بك، {{g.u.job_title or ROLES.get(g.u.role, g.u.role)}}</h1>
+      <p class="sub">الكود الوظيفي: <strong class="gold">{{g.u.employee_code or 'غير محدد'}}</strong></p>
       <p class="sub">منصة موحدة لتنظيم العمل، ومتابعة التوظيف، وتعزيز كفاءة فرق العمل.</p>
       <p class="sub gold" style="margin-top:18px">معًا نبني بيئة عمل آمنة ومهنية</p></div>
       <div class="hero-mark" aria-hidden="true">✦</div>
@@ -393,7 +400,7 @@ def home():
     </div>
     """, m=month(), total_users=total_users, supervisors_count=supervisors_count,
        pending_spend=pending_spend, hiring_count=hiring_count, pending_hiring=pending_hiring,
-       recent=recent, role=ROLES.get(g.u["role"], g.u["role"]))
+       recent=recent, role=ROLES.get(g.u["role"], g.u["role"]), ROLES=ROLES)
 
 
 @app.route("/points", methods=["GET", "POST"])
