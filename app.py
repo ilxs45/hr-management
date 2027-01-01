@@ -34,6 +34,7 @@ ROLES = {
     "employee": "موظف",
 }
 SPEND = {
+    "bundle": ("طلب متعدد", 0),
     "report": ("تقرير عادي", 1),
     "super": ("تقرير إشرافي", 2),
     "day": ("يوم حضور", 3),
@@ -135,6 +136,15 @@ def init_db():
                     review_by TEXT,
                     review_day TEXT
                 );
+                CREATE TABLE IF NOT EXISTS bonus_points (
+                    id BIGSERIAL PRIMARY KEY,
+                    uid BIGINT NOT NULL REFERENCES users(id),
+                    pts INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    "by" TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    month TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS deductions (
                     id BIGSERIAL PRIMARY KEY,
                     uid BIGINT NOT NULL REFERENCES users(id),
@@ -145,6 +155,8 @@ def init_db():
                     month TEXT NOT NULL
                 );
             """)
+            cur.execute("ALTER TABLE spend ADD COLUMN IF NOT EXISTS details TEXT NOT NULL DEFAULT ''")
+            cur.execute("ALTER TABLE hiring ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT ''")
         db().commit()
 
         # إنشاء حساب الأدمن الأول فقط عند خلو جدول الحسابات.
@@ -190,7 +202,8 @@ def can_manage():
 
 
 def can_record():
-    return bool(g.u and (can_manage() or g.u["recorder"]))
+    # الرصد محصور بالأدمن والمدير والمشرف الممنوح صلاحية رصد؛ الموظف لا يرصد مطلقًا.
+    return bool(g.u and (can_manage() or (g.u["role"] == "supervisor" and g.u["recorder"])))
 
 
 def balance(uid):
@@ -198,6 +211,8 @@ def balance(uid):
         "SELECT COALESCE(SUM(pts),0) AS n FROM points WHERE uid=%s AND LEFT(day,7)=%s",
         uid, month()
     )["n"]
+    extra = one("SELECT COALESCE(SUM(pts),0) AS n FROM bonus_points WHERE uid=%s AND month=%s", uid, month())["n"]
+    got += extra
     used = one(
         "SELECT COALESCE(SUM(pts),0) AS n FROM spend WHERE uid=%s AND month=%s AND status='ok'",
         uid, month()
@@ -272,7 +287,7 @@ td form button{padding:7px 10px;margin:2px}
 <section class="leadership" aria-label="المسؤولون">
   <div class="leader"><span class="role">مدير</span><strong>معالي مساعد قائد أمن المنشآت – ناصر بن خالد</strong></div>
   <div class="leader"><span class="role">مسؤول</span><strong>سعادة العميد ركن – عبدالله علي</strong></div>
-  <div class="leader"><span class="role">نائب مسؤول</span><strong>سعادة العميد – إياد بن سعيد</strong></div>
+  <div class="leader"><span class="role">نائب مسؤول</span><strong>سعادة العميد ركن – إياد بن سعيد</strong></div>
   <div class="leader"><span class="role">المدير التنفيذي</span><strong>حضرة الرائد – محمد عمران</strong></div>
 </section>
 {% if g.u %}
@@ -346,6 +361,20 @@ def home():
                 flash("تم خصم النقاط وتسجيل السبب")
             else:
                 flash("تعذر الخصم؛ تحقق من المشرف والرصيد والسبب")
+        elif action == "bonus" and manager:
+            try:
+                target = int(f.get("uid", "0")); pts = int(f.get("pts", "0"))
+                date.fromisoformat(f.get("day", ""))
+            except ValueError:
+                target, pts = 0, 0
+            reason = f.get("reason", "").strip()
+            target_user = one("SELECT id FROM users WHERE id=%s AND role='supervisor'", target)
+            if target_user and 0 < pts <= 1000 and reason:
+                run('INSERT INTO bonus_points(uid,pts,reason,"by",day,month) VALUES(%s,%s,%s,%s,%s,%s)',
+                    target, pts, reason, u["name"], f["day"], f["day"][:7])
+                flash("تمت إضافة النقاط الإضافية إلى رصيد المشرف")
+            else:
+                flash("تحقق من المشرف وعدد النقاط والسبب")
         elif action == "add" and recorder:
             shifts = 2 if f.get("shifts") == "2" else 1
             try:
@@ -358,18 +387,30 @@ def home():
             except (ValueError, KeyError):
                 flash("تحقق من بيانات الرصد")
         elif action == "spend" and u["role"] == "supervisor":
-            kind = f.get("kind")
-            if kind not in SPEND:
-                abort(400)
+            labels = {"report": "تقرير عادي", "super": "تقرير إشرافي", "day": "يوم حضور", "leave": "يوم إجازة"}
+            costs = {"report": 1, "super": 2, "day": 3, "leave": 4}
+            items, total = [], 0
             try:
-                pts = SPEND[kind][1] or int(f.get("pts", "0"))
+                for key, label in labels.items():
+                    qty = int(f.get(key + "_qty", "0") or 0)
+                    if qty < 0 or qty > 100:
+                        raise ValueError
+                    if qty:
+                        cost = qty * costs[key]; total += cost
+                        items.append(f"{label} × {qty}")
+                cash_pts = int(f.get("cash_pts", "0") or 0)
+                if cash_pts < 0 or cash_pts > 1000:
+                    raise ValueError
+                if cash_pts:
+                    total += cash_pts; items.append(f"مكافأة مالية ({cash_pts} نقطة)")
             except ValueError:
-                pts = 0
-            if 0 < pts <= balance(u["id"])[2]:
-                run("INSERT INTO spend(uid,kind,pts,month) VALUES(%s,%s,%s,%s)", u["id"], kind, pts, month())
-                flash("تم رفع طلب الصرف")
+                total, items = 0, []
+            if items and 0 < total <= balance(u["id"])[2]:
+                run("INSERT INTO spend(uid,kind,pts,month,details) VALUES(%s,'bundle',%s,%s,%s)",
+                    u["id"], total, month(), "، ".join(items))
+                flash("تم رفع طلب الصرف المجمع")
             else:
-                flash("رصيدك لا يكفي أو عدد النقاط غير صحيح")
+                flash("أدخل عنصرًا واحدًا على الأقل وتأكد أن رصيدك يكفي")
         elif action in ("ok", "no") and manager:
             req = one("SELECT * FROM spend WHERE id=%s AND status='pending' AND month=%s", f.get("id", type=int), month())
             if req and (action == "no" or req["pts"] <= balance(req["uid"])[2]):
@@ -397,6 +438,7 @@ def home():
         'SELECT d.*,u.name FROM deductions d JOIN users u ON u.id=d.uid WHERE d.month=%s ORDER BY d.id DESC',
         month()
     ) if manager else []
+    bonuses = q('SELECT b.*,u.name FROM bonus_points b JOIN users u ON u.id=b.uid WHERE b.month=%s ORDER BY b.id DESC', month()) if manager else []
     return page("""
     <div class="hero"><div class="eyebrow">لوحة التحكم · {{m}}</div>
     <h1>أهلًا، {{g.u.name}}</h1><p class="sub">إدارة النقاط والطلبات وسجل العمل من مكان واحد.</p></div>
@@ -411,19 +453,28 @@ def home():
     <input type=date name=day value={{today}} required><select name=shifts><option value=1>فترة · نقطة واحدة</option><option value=2>فترتان · 3 نقاط</option></select><button>تسجيل الرصد</button></form>{% endif %}
     <h2>أرصدة المشرفين</h2><div class=table-wrap><table><tr><th>المشرف</th><th>المكتسبة</th><th>المصروفة والمخصومة</th><th>المتبقي</th></tr>
     {% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}</td><td>{{b[0]}}</td><td>{{b[1]}} (خصومات {{deduction_total(s.id)}})</td><td><b>{{b[2]}}</b></td></tr>{% else %}<tr><td colspan=4>لا توجد بيانات للعرض</td></tr>{% endfor %}</table></div>
-    {% if manager %}<h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct>
+    {% if manager %}<h2>إضافة نقاط إضافية لمشرف</h2><form method=post><input type=hidden name=do value=bonus>
+    <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
+    <input type=number name=pts min=1 max=1000 placeholder="عدد النقاط الإضافية" required><input type=date name=day value={{today}} required>
+    <input name=reason maxlength=180 placeholder="سبب إضافة النقاط" required><button>إضافة النقاط</button></form>
+    <h2>سجل النقاط الإضافية</h2><div class=table-wrap><table><tr><th>المشرف</th><th>النقاط</th><th>السبب</th><th>بواسطة</th><th>التاريخ</th></tr>
+    {% for b in bonuses %}<tr><td>{{b.name}}</td><td>{{b.pts}}</td><td>{{b.reason}}</td><td>{{b.by}}</td><td>{{b.day}}</td></tr>{% else %}<tr><td colspan=5>لا توجد إضافات هذا الشهر</td></tr>{% endfor %}</table></div>
+    <h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct>
     <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
     <input type=number name=pts min=1 placeholder="عدد النقاط" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>
     <h2>سجل الخصومات</h2><div class=table-wrap><table><tr><th>المشرف</th><th>النقاط</th><th>السبب</th><th>بواسطة</th><th>التاريخ</th></tr>
     {% for d in deductions %}<tr><td>{{d.name}}</td><td>{{d.pts}}</td><td>{{d.reason}}</td><td>{{d.by}}</td><td>{{d.day}}</td></tr>{% else %}<tr><td colspan=5>لا توجد خصومات هذا الشهر</td></tr>{% endfor %}</table></div>{% endif %}
-    {% if g.u.role=='supervisor' %}<h2>طلب صرف</h2><form method=post><input type=hidden name=do value=spend>
-    <select name=kind>{% for k,v in SPEND.items() %}<option value={{k}}>{{v[0]}}{% if v[1] %} · {{v[1]}} نقاط{% else %} · مكافأة مالية{% endif %}</option>{% endfor %}</select>
-    <input type=number min=1 name=pts placeholder="عدد النقاط للمكافأة"><button>رفع الطلب</button></form>{% endif %}
+    {% if g.u.role=='supervisor' %}<h2>طلب صرف مجمع</h2><p class=sub>حدد الكميات المطلوبة في طلب واحد، وسيتم حساب مجموع النقاط تلقائيًا عند المراجعة.</p><form method=post><input type=hidden name=do value=spend>
+    <label>تقارير عادية (1 نقطة لكل واحد)</label><input type=number min=0 max=100 name=report_qty value=0>
+    <label>تقارير إشرافية (2 نقطة لكل واحد)</label><input type=number min=0 max=100 name=super_qty value=0>
+    <label>أيام حضور (3 نقاط لكل يوم)</label><input type=number min=0 max=100 name=day_qty value=0>
+    <label>أيام إجازة (4 نقاط لكل يوم)</label><input type=number min=0 max=100 name=leave_qty value=0>
+    <label>مكافأة مالية (أدخل النقاط المطلوبة)</label><input type=number min=0 max=1000 name=cash_pts value=0><button>رفع الطلب المجمع</button></form>{% endif %}
     <h2>طلبات الصرف</h2><div class=table-wrap><table><tr><th>المشرف</th><th>الطلب</th><th>النقاط</th><th>الحالة</th><th>الإجراء</th></tr>
-    {% for r in requests %}<tr><td>{{r.name}}</td><td>{{SPEND[r.kind][0]}}{% if r.kind=='cash' %} · {{'{:,}'.format(r.pts*100000)}}{% endif %}</td><td>{{r.pts}}</td><td>{{STATES[r.status]}}</td><td>{% if can_manage() and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% else %}—{% endif %}</td></tr>{% else %}<tr><td colspan=5>لا توجد طلبات</td></tr>{% endfor %}</table></div>
+    {% for r in requests %}<tr><td>{{r.name}}</td><td>{{r.details or SPEND[r.kind][0]}}{% if r.kind=='cash' %} · {{'{:,}'.format(r.pts*100000)}}{% endif %}</td><td>{{r.pts}}</td><td>{{STATES[r.status]}}</td><td>{% if can_manage() and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% else %}—{% endif %}</td></tr>{% else %}<tr><td colspan=5>لا توجد طلبات</td></tr>{% endfor %}</table></div>
     <h2>سجل الرصد</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>المشرف</th><th>النقاط</th><th>بواسطة</th></tr>{% for p in logs %}<tr><td>{{p.day}}</td><td>{{p.name}}</td><td>{{p.pts}}</td><td>{{p.by}}</td></tr>{% else %}<tr><td colspan=4>لا يوجد رصد هذا الشهر</td></tr>{% endfor %}</table></div>
     """, recorder=recorder, supervisors=supervisors, shown=shown, requests=requests,
-       logs=logs, deductions=deductions, balance=balance, deduction_total=deduction_total,
+       logs=logs, deductions=deductions, bonuses=bonuses, balance=balance, deduction_total=deduction_total,
        SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
 
 
@@ -487,9 +538,13 @@ def hiring():
             decision = f.get("decision")
             if decision not in ("yes", "no"):
                 abort(400)
+            review_reason = f.get("review_reason", "").strip()
+            if decision == "no" and not review_reason:
+                flash("يجب كتابة سبب اختيار خطأ")
+                return redirect("/hiring")
             count = run(
-                "UPDATE hiring SET review=%s,review_by=%s,review_day=%s WHERE id=%s AND review='pending'",
-                decision, u["name"], now().date().isoformat(), f.get("id", type=int)
+                "UPDATE hiring SET review=%s,review_by=%s,review_day=%s,review_reason=%s WHERE id=%s AND review='pending'",
+                decision, u["name"], now().date().isoformat(), review_reason, f.get("id", type=int)
             )
             flash("تم تسجيل التقييم" if count else "سبق تقييم هذا الطلب")
             return redirect("/hiring")
@@ -520,15 +575,15 @@ def hiring():
     <h2>السجلات</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>رافع الطلب</th><th>المتقدم</th><th>المعرّف</th><th>المقابِل</th><th>المشرف</th><th>الحالة</th><th>السبب</th><th>تقييم المراجعة</th></tr>
     {% for r in rows %}<tr><td>{{r.day}}</td><td>{{r.employee_name}}</td><td>{{r.cand}}</td><td>{{r.discord}}</td><td>{{r.interviewer}}</td><td>{{r.supervisor}}</td><td>{{r.state}}</td><td>{{r.reason}}</td><td>
     {% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار التقييم{% endif %}
-    {% if (supervisor or can_manage()) and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>
-    {% elif r.review_by %}<small class=muted>بواسطة {{r.review_by}} · {{r.review_day}}</small>{% endif %}</td></tr>
+    {% if (supervisor or can_manage()) and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><input name=review_reason placeholder="سبب الرفض (إلزامي عند اختيار خطأ)"><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>
+    {% elif r.review_by %}<small class=muted>بواسطة {{r.review_by}} · {{r.review_day}}{% if r.review=='no' %} · السبب: {{r.review_reason}}{% endif %}</small>{% endif %}</td></tr>
     {% else %}<tr><td colspan=9>لا توجد سجلات</td></tr>{% endfor %}</table></div>
     """, rows=rows, C=CANDIDATE, supervisor=supervisor)
 
 
 @app.route("/users", methods=["GET", "POST"])
 def users():
-    if not can_manage():
+    if not is_admin():
         abort(403)
     f = request.form
     if request.method == "POST":
@@ -551,7 +606,7 @@ def users():
         elif action == "toggle":
             user_id = f.get("id", type=int)
             target = one("SELECT * FROM users WHERE id=%s", user_id)
-            if target and target["role"] in ("supervisor", "employee"):
+            if target and target["role"] == "supervisor":
                 run("UPDATE users SET recorder=CASE WHEN recorder=1 THEN 0 ELSE 1 END WHERE id=%s", user_id)
                 flash("تم تحديث صلاحية الرصد")
         else:
@@ -560,13 +615,13 @@ def users():
 
     rows = q("SELECT * FROM users ORDER BY id")
     return page("""
-    <div class=hero><div class=eyebrow>إدارة الصلاحيات</div><h1>الحسابات والمستخدمون</h1><p class=sub>الأدمن يمتلك جميع الصلاحيات، والمدير يدير الحسابات التشغيلية.</p></div>
+    <div class=hero><div class=eyebrow>إدارة الصلاحيات</div><h1>الحسابات والمستخدمون</h1><p class=sub>إنشاء الحسابات وتعديل صلاحية الرصد حصري للأدمن.</p></div>
     <h2>إنشاء حساب جديد</h2><form method=post><input type=hidden name=do value=add>
     <input name=name placeholder="اسم المستخدم" required><input name=pw type=password placeholder="كلمة المرور · 8 خانات على الأقل" required>
     <select name=role>{% if is_admin() %}<option value=manager>مدير</option>{% endif %}<option value=supervisor>مشرف</option><option value=employee>موظف</option></select><button>إنشاء الحساب</button></form>
     <h2>الحسابات الحالية</h2><div class=table-wrap><table><tr><th>اسم المستخدم</th><th>الصلاحية</th><th>صلاحية الرصد</th></tr>
     {% for x in rows %}<tr><td>{{x.name}}</td><td>{{ROLES.get(x.role,x.role)}}</td><td>
-    {% if x.role in ('supervisor','employee') %}<form method=post><input type=hidden name=do value=toggle><input type=hidden name=id value={{x.id}}><button>{{'سحب صلاحية الرصد' if x.recorder else 'منح صلاحية الرصد'}}</button></form>{% else %}—{% endif %}
+    {% if x.role == 'supervisor' %}<form method=post><input type=hidden name=do value=toggle><input type=hidden name=id value={{x.id}}><button>{{'سحب صلاحية الرصد' if x.recorder else 'منح صلاحية الرصد'}}</button></form>{% else %}—{% endif %}
     </td></tr>{% endfor %}</table></div>
     """, rows=rows, ROLES=ROLES, is_admin=is_admin)
 
