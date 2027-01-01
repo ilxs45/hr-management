@@ -239,15 +239,15 @@ PAGE = r"""<!doctype html>
 <title>بوابة إدارة التوظيف</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:dark;--bg:#07111f;--panel:rgba(15,29,47,.82);--line:rgba(255,255,255,.11);--mint:#72e0c3;--muted:#a8b8ca;--white:#f2f7fc}
+:root{color-scheme:dark;--bg:#071426;--panel:rgba(15,29,47,.88);--line:rgba(218,183,116,.20);--mint:#d9b574;--muted:#b6c1cf;--white:#f7f5ef}
 *{box-sizing:border-box}
-body{font-family:'IBM Plex Sans Arabic',sans-serif;margin:0;min-height:100vh;color:var(--white);background:radial-gradient(ellipse at 10% 10%,#145b62 0,transparent 34%),radial-gradient(ellipse at 90% 85%,#303d78 0,transparent 38%),linear-gradient(135deg,#07111f,#102238 58%,#091725);background-attachment:fixed}
+body{font-family:'IBM Plex Sans Arabic',sans-serif;margin:0;min-height:100vh;color:var(--white);background:radial-gradient(ellipse at 12% 12%,#183858 0,transparent 34%),radial-gradient(ellipse at 92% 88%,#24334b 0,transparent 38%),linear-gradient(135deg,#071426,#10233a 58%,#091523);background-attachment:fixed}
 .wrap{max-width:1180px;margin:auto;padding:28px 18px 60px}
 nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:13px 16px;margin-bottom:24px;border:1px solid var(--line);border-radius:20px;background:var(--panel);backdrop-filter:blur(18px);box-shadow:0 18px 50px #0003}
 .brand{font-weight:700;color:var(--mint);margin-left:auto;font-size:1.05rem}
 nav a{color:#dce9f5;text-decoration:none;padding:9px 12px;border-radius:11px;font-size:.94rem}
 nav a:hover{background:#ffffff12;color:var(--mint)}
-.hero{padding:25px 26px;border:1px solid var(--line);border-radius:22px;background:linear-gradient(120deg,#ffffff0c,#ffffff04);margin-bottom:22px}
+.hero{position:relative;overflow:hidden;padding:38px 34px;min-height:220px;border:1px solid var(--line);border-radius:24px;background:radial-gradient(ellipse at 78% 20%,#d9b57424,transparent 32%),linear-gradient(110deg,#0b1728 0%,#142a43 58%,#26364a 100%);margin-bottom:22px;box-shadow:0 22px 60px #0004}.hero:after{content:"✦";position:absolute;left:5%;bottom:-72px;font-size:230px;line-height:1;color:#d9b57412;transform:rotate(-12deg);pointer-events:none}.hero>*{position:relative;z-index:1}
 .eyebrow{color:var(--mint);font-size:.85rem;font-weight:700}
 h1{font-size:clamp(1.5rem,4vw,2.15rem);margin:7px 0}
 h2{font-size:1.2rem;margin:26px 0 13px}
@@ -259,7 +259,7 @@ h2{font-size:1.2rem;margin:26px 0 13px}
 form{margin:10px 0;padding:16px;border:1px solid var(--line);border-radius:17px;background:#ffffff08}
 input,select,button{font:inherit;padding:11px 13px;margin:5px;border:1px solid var(--line);border-radius:11px;color:var(--white);background:#14283d;max-width:100%}
 input::placeholder{color:#91a5b9}
-button{background:linear-gradient(135deg,#168b79,#176a82);border:0;font-weight:700;cursor:pointer;transition:.18s}
+button{background:linear-gradient(135deg,#b68b4d,#e0c184);border:0;font-weight:700;cursor:pointer;transition:.18s}
 button:hover{filter:brightness(1.14);transform:translateY(-1px)}
 .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:17px;background:var(--panel);margin:10px 0 22px}
 table{width:100%;border-collapse:collapse;min-width:620px}
@@ -280,6 +280,10 @@ td form button{padding:7px 10px;margin:2px}
 .leader .role{display:block;color:var(--mint);font-size:.82rem;font-weight:700;margin-bottom:4px}
 .leader strong{display:block;font-size:1rem}
 @media(max-width:650px){.wrap{padding:14px 10px 40px}nav{gap:3px}.brand{width:100%;margin:0 0 5px}nav a{padding:8px;font-size:.88rem}input,select,button{width:100%;margin:5px 0}td form button{width:auto}}
+
+.dashboard-hero{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:270px}.dashboard-hero .hero-copy{max-width:700px}.dashboard-hero h1{font-size:clamp(2rem,5vw,3.3rem);margin:12px 0;color:#f4e4c5}.dashboard-hero .sub{font-size:1.12rem;max-width:600px}.hero-mark{width:150px;height:150px;flex:0 0 150px;border:1px solid #d9b57488;border-radius:50%;display:grid;place-items:center;color:#e4c58d;font-size:4.5rem;background:radial-gradient(circle,#d9b57420,#07142655);box-shadow:inset 0 0 40px #d9b57412}.quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:13px;margin:18px 0 24px}.quick{display:block;text-decoration:none;color:var(--white);padding:18px;border:1px solid var(--line);border-radius:17px;background:linear-gradient(135deg,#ffffff0d,#ffffff04);transition:.2s}.quick:hover{transform:translateY(-3px);border-color:#d9b57488;background:#d9b57410}.quick strong{display:block;color:#e3c58e;font-size:1.05rem;margin-bottom:5px}.quick span{color:var(--muted);font-size:.9rem}.section-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.section-head a{color:#e3c58e;text-decoration:none}.mini-list{padding:0;margin:0;list-style:none}.mini-list li{padding:11px 0;border-bottom:1px solid var(--line);color:var(--muted)}.mini-list li:last-child{border-bottom:0}.mini-list b{color:var(--white)}.gold{color:#e3c58e!important}
+@media(max-width:650px){.dashboard-hero{min-height:unset;padding:27px 20px}.hero-mark{display:none}.hero:after{font-size:150px;bottom:-48px}}
+
 </style>
 </head>
 <body>
@@ -287,13 +291,13 @@ td form button{padding:7px 10px;margin:2px}
 <section class="leadership" aria-label="المسؤولون">
   <div class="leader"><span class="role">مدير</span><strong>معالي مساعد قائد أمن المنشآت – ناصر بن خالد</strong></div>
   <div class="leader"><span class="role">مسؤول</span><strong>سعادة العميد ركن – عبدالله علي</strong></div>
-  <div class="leader"><span class="role">نائب مسؤول</span><strong>سعادة العميد ركن – إياد بن سعيد</strong></div>
+  <div class="leader"><span class="role">نائب مسؤول</span><strong>سعادة العميد – إياد بن سعيد</strong></div>
   <div class="leader"><span class="role">المدير التنفيذي</span><strong>حضرة الرائد – محمد عمران</strong></div>
 </section>
 {% if g.u %}
 <nav><span class="brand">بوابة إدارة التوظيف</span>
-<a href="/">الرئيسية</a><a href="/leaves">الإجازات</a><a href="/hiring">سجل التوظيف</a>
-{% if can_manage() %}<a href="/users">إدارة الحسابات</a>{% endif %}
+<a href="/">الرئيسية</a><a href="/points">النقاط</a><a href="/leaves">الإجازات</a><a href="/hiring">سجل التوظيف</a>
+{% if is_admin() %}<a href="/users">إدارة الحسابات</a>{% endif %}
 <a href="/logout">خروج · {{g.u.name}}</a></nav>
 {% endif %}
 {% for m in get_flashed_messages() %}<p class="msg">{{m}}</p>{% endfor %}
@@ -306,7 +310,7 @@ def page(body, **kwargs):
     body = body.replace('<form method="post">', '<form method="post">' + token)
     return render_template_string(
         PAGE + body + "</div></body></html>",
-        can_manage=can_manage, can_record=can_record, **kwargs
+        can_manage=can_manage, can_record=can_record, is_admin=is_admin, **kwargs
     )
 
 
@@ -338,8 +342,50 @@ def logout():
     return redirect("/login")
 
 
-@app.route("/", methods=["GET", "POST"])
+@app.route("/")
 def home():
+    total_users = one("SELECT COUNT(*) AS n FROM users WHERE role IN ('employee','supervisor','manager')")["n"]
+    supervisors_count = one("SELECT COUNT(*) AS n FROM users WHERE role='supervisor'")["n"]
+    pending_spend = one("SELECT COUNT(*) AS n FROM spend WHERE status='pending'")["n"]
+    hiring_count = one("SELECT COUNT(*) AS n FROM hiring WHERE LEFT(day,7)=%s", month())["n"]
+    pending_hiring = one("SELECT COUNT(*) AS n FROM hiring WHERE review='pending'")["n"]
+    recent = q("SELECT day, cand, review FROM hiring ORDER BY id DESC LIMIT 4")
+    return page("""
+    <section class="hero dashboard-hero">
+      <div class="hero-copy"><div class="eyebrow">بوابة إدارة التوظيف · {{m}}</div>
+      <h1>مرحبًا بك، {{g.u.name}}</h1>
+      <p class="sub">منصة موحدة لتنظيم العمل، ومتابعة التوظيف، وتعزيز كفاءة فرق العمل.</p>
+      <p class="sub gold" style="margin-top:18px">معًا نبني بيئة عمل آمنة ومهنية</p></div>
+      <div class="hero-mark" aria-hidden="true">✦</div>
+    </section>
+    <div class="grid">
+      <div class="stat"><small>طلبات التوظيف هذا الشهر</small><strong>{{hiring_count}}</strong></div>
+      <div class="stat"><small>الموظفون والمشرفون</small><strong>{{total_users}}</strong></div>
+      <div class="stat"><small>المشرفون</small><strong>{{supervisors_count}}</strong></div>
+      <div class="stat"><small>طلبات الصرف المعلقة</small><strong>{{pending_spend}}</strong></div>
+    </div>
+    <div class="section-head"><h2>الوصول السريع</h2></div>
+    <div class="quick-grid">
+      <a class="quick" href="/points"><strong>قسم النقاط</strong><span>الأرصدة والرصد والإضافات والخصومات وطلبات الصرف</span></a>
+      <a class="quick" href="/hiring"><strong>سجل التوظيف</strong><span>متابعة المقابلات وتقييم الطلبات</span></a>
+      <a class="quick" href="/leaves"><strong>الإجازات</strong><span>رفع الطلبات ومتابعة الموافقات</span></a>
+      {% if is_admin() %}<a class="quick" href="/users"><strong>إدارة الحسابات</strong><span>إنشاء الحسابات وضبط صلاحيات الرصد</span></a>{% endif %}
+    </div>
+    <div class="grid">
+      <section class="panel"><div class="section-head"><h2>آخر سجلات التوظيف</h2><a href="/hiring">عرض السجل</a></div>
+      <ul class="mini-list">{% for r in recent %}<li><b>{{r.cand}}</b> · {{r.day}} · {% if r.review=='pending' %}بانتظار المراجعة{% elif r.review=='yes' %}تم التقييم{% else %}تمت المراجعة{% endif %}</li>{% else %}<li>لا توجد سجلات توظيف حتى الآن.</li>{% endfor %}</ul>
+      </section>
+      <section class="panel"><div class="section-head"><h2>ملخص المتابعة</h2></div>
+      <ul class="mini-list"><li>طلبات توظيف بانتظار المراجعة: <b>{{pending_hiring}}</b></li><li>طلبات صرف بانتظار القرار: <b>{{pending_spend}}</b></li><li>الدور الحالي: <b>{{role}}</b></li></ul>
+      </section>
+    </div>
+    """, m=month(), total_users=total_users, supervisors_count=supervisors_count,
+       pending_spend=pending_spend, hiring_count=hiring_count, pending_hiring=pending_hiring,
+       recent=recent, role=ROLES.get(g.u["role"], g.u["role"]))
+
+
+@app.route("/points", methods=["GET", "POST"])
+def points():
     u, f = g.u, request.form
     manager = can_manage()
     recorder = can_record()
@@ -418,7 +464,7 @@ def home():
                 flash("تم تحديث حالة الطلب")
             else:
                 flash("لا يمكن قبول الطلب؛ تحقق من الرصيد")
-        return redirect("/")
+        return redirect("/points")
 
     supervisors = q("SELECT * FROM users WHERE role='supervisor' ORDER BY name")
     shown = supervisors if recorder else ([x for x in supervisors if x["id"] == u["id"]])
