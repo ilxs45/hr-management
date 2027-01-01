@@ -657,7 +657,7 @@ def hiring():
     <input name=reason placeholder="السبب" required><button>حفظ المقابلة</button></form>
     <h2>السجلات</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>رافع الطلب</th><th>المتقدم</th><th>المعرّف</th><th>المقابِل</th><th>المشرف</th><th>الحالة</th><th>السبب</th><th>تقييم المراجعة</th></tr>
     {% for r in rows %}<tr><td>{{r.day}}</td><td>{{r.employee_name}}</td><td>{{r.cand}}</td><td>{{r.discord}}</td><td>{{r.interviewer}}</td><td>{{r.supervisor}}</td><td>{{r.state}}</td><td>{{r.reason}}</td><td>
-    {% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار التقييم{% endif %}
+    {% if r.review=='yes' %}تاكيد{% elif r.review=='no' %}رفض{% else %}بانتظار التقييم{% endif %}
     {% if (supervisor or can_manage()) and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><input name=review_reason placeholder="سبب الرفض (إلزامي عند اختيار خطأ)"><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>
     {% elif r.review_by %}<small class=muted>بواسطة {{r.review_by}} · {{r.review_day}}{% if r.review=='no' %} · السبب: {{r.review_reason}}{% endif %}</small>{% endif %}</td></tr>
     {% else %}<tr><td colspan=9>لا توجد سجلات</td></tr>{% endfor %}</table></div>
