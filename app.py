@@ -155,6 +155,9 @@ def init_db():
                     month TEXT NOT NULL
                 );
             """)
+            # Safe migrations for databases created by earlier app versions.
+            # Existing users tables may predate the recorder permission column.
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS recorder INTEGER NOT NULL DEFAULT 0")
             cur.execute("ALTER TABLE spend ADD COLUMN IF NOT EXISTS details TEXT NOT NULL DEFAULT ''")
             cur.execute("ALTER TABLE hiring ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT ''")
         db().commit()
@@ -389,6 +392,24 @@ def points():
     u, f = g.u, request.form
     manager = can_manage()
     recorder = can_record()
+
+    # الموظف يمكنه فتح قسم النقاط فقط لرؤية رسالة تحفيزية؛
+    # لا تظهر له أي أدوات رصد أو أرصدة أو طلبات، كما تُرفض أي محاولة POST منه.
+    if u["role"] == "employee":
+        if request.method == "POST":
+            abort(403)
+        return page("""
+        <section class="hero" style="text-align:center;padding:58px 28px;min-height:300px;display:grid;place-items:center">
+          <div>
+            <div class="eyebrow">مسارك نحو التميز يبدأ من هنا</div>
+            <h1 style="font-size:clamp(1.8rem,5vw,2.8rem)">ودك تشوف وش سالفة النقاط؟ 😉</h1>
+            <p class="sub" style="font-size:1.15rem;line-height:2;margin-top:12px">
+              شد حيلك واثبت تميزك وترقّى مشرف واستمتع 🔥
+            </p>
+          </div>
+        </section>
+        """)
+
     if request.method == "POST":
         action = f.get("do")
         if action == "deduct" and manager:
