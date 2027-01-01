@@ -158,6 +158,9 @@ def init_db():
             # Safe migrations for databases created by earlier app versions.
             # Existing users tables may predate the recorder permission column.
             cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS recorder INTEGER NOT NULL DEFAULT 0")
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS job_title TEXT NOT NULL DEFAULT ''")
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_code TEXT NOT NULL DEFAULT ''")
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_employee_code_unique ON users(employee_code) WHERE employee_code <> ''")
             cur.execute("ALTER TABLE spend ADD COLUMN IF NOT EXISTS details TEXT NOT NULL DEFAULT ''")
             cur.execute("ALTER TABLE hiring ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT ''")
         db().commit()
@@ -311,9 +314,15 @@ def page(body, **kwargs):
     token = '<input type="hidden" name="csrf" value="{{session.csrf}}">'
     body = body.replace('<form method=post>', '<form method=post>' + token)
     body = body.replace('<form method="post">', '<form method="post">' + token)
+    context = {
+        "can_manage": can_manage,
+        "can_record": can_record,
+        "is_admin": is_admin,
+    }
+    # Merge optional template values safely; callers may also pass is_admin.
+    context.update(kwargs)
     return render_template_string(
-        PAGE + body + "</div></body></html>",
-        can_manage=can_manage, can_record=can_record, is_admin=is_admin, **kwargs
+        PAGE + body + "</div></body></html>", **context
     )
 
 
@@ -657,40 +666,60 @@ def users():
         action = f.get("do")
         if action == "add":
             role = f.get("role")
-            allowed = ("manager", "supervisor", "employee") if is_admin() else ("supervisor", "employee")
             name = f.get("name", "").strip()
             password = f.get("pw", "")
-            if role in allowed and name and len(password) >= 8:
+            job_title = f.get("job_title", "").strip()
+            employee_code = f.get("employee_code", "").strip()
+            allowed = ("manager", "supervisor", "employee")
+            if role in allowed and name and len(password) >= 8 and job_title and employee_code:
                 try:
-                    run("INSERT INTO users(name,pw,role) VALUES(%s,%s,%s)",
-                        name, generate_password_hash(password), role)
-                    flash("تم إنشاء الحساب")
+                    run("INSERT INTO users(name,pw,role,job_title,employee_code) VALUES(%s,%s,%s,%s,%s)",
+                        name, generate_password_hash(password), role, job_title, employee_code)
+                    flash("تم إنشاء الحساب وحفظ المسمى والكود الوظيفي")
                 except psycopg.errors.UniqueViolation:
                     db().rollback()
-                    flash("اسم المستخدم مستخدم من قبل")
+                    flash("اسم المستخدم أو الكود الوظيفي مستخدم من قبل")
             else:
-                flash("تحقق من البيانات؛ كلمة المرور يجب ألا تقل عن 8 خانات")
+                flash("أكمل جميع البيانات؛ كلمة المرور 8 خانات على الأقل")
         elif action == "toggle":
             user_id = f.get("id", type=int)
             target = one("SELECT * FROM users WHERE id=%s", user_id)
             if target and target["role"] == "supervisor":
                 run("UPDATE users SET recorder=CASE WHEN recorder=1 THEN 0 ELSE 1 END WHERE id=%s", user_id)
                 flash("تم تحديث صلاحية الرصد")
+        elif action == "delete":
+            user_id = f.get("id", type=int)
+            target = one("SELECT id,role,name FROM users WHERE id=%s", user_id)
+            if target and target["role"] in ("manager", "supervisor", "employee"):
+                # حذف السجلات التابعة أولاً لتجنب تعارض المفاتيح الأجنبية.
+                with db().cursor() as cur:
+                    for table in ("points", "spend", "leaves", "hiring", "bonus_points", "deductions"):
+                        cur.execute(f"DELETE FROM {table} WHERE uid=%s", (user_id,))
+                    cur.execute("DELETE FROM users WHERE id=%s AND role IN ('manager','supervisor','employee')", (user_id,))
+                db().commit()
+                flash("تم حذف الحساب والسجلات المرتبطة به")
+            else:
+                flash("لا يمكن حذف حساب الأدمن أو الحساب غير الموجود")
         else:
             flash("تعذر تنفيذ العملية")
         return redirect("/users")
 
     rows = q("SELECT * FROM users ORDER BY id")
     return page("""
-    <div class=hero><div class=eyebrow>إدارة الصلاحيات</div><h1>الحسابات والمستخدمون</h1><p class=sub>إنشاء الحسابات وتعديل صلاحية الرصد حصري للأدمن.</p></div>
+    <div class=hero><div class=eyebrow>إدارة الصلاحيات</div><h1>الحسابات والمستخدمون</h1><p class=sub>الأدمن وحده يستطيع إنشاء الحسابات وحذفها وتحديد مسمياتها وأكوادها الوظيفية.</p></div>
     <h2>إنشاء حساب جديد</h2><form method=post><input type=hidden name=do value=add>
-    <input name=name placeholder="اسم المستخدم" required><input name=pw type=password placeholder="كلمة المرور · 8 خانات على الأقل" required>
-    <select name=role>{% if is_admin() %}<option value=manager>مدير</option>{% endif %}<option value=supervisor>مشرف</option><option value=employee>موظف</option></select><button>إنشاء الحساب</button></form>
-    <h2>الحسابات الحالية</h2><div class=table-wrap><table><tr><th>اسم المستخدم</th><th>الصلاحية</th><th>صلاحية الرصد</th></tr>
-    {% for x in rows %}<tr><td>{{x.name}}</td><td>{{ROLES.get(x.role,x.role)}}</td><td>
+    <input name=name placeholder="اسم المستخدم لتسجيل الدخول" required>
+    <input name=job_title placeholder="المسمى الوظيفي بالعربي" required>
+    <input name=employee_code placeholder="الكود الوظيفي" required>
+    <input name=pw type=password placeholder="كلمة المرور · 8 خانات على الأقل" required>
+    <select name=role><option value=manager>مدير</option><option value=supervisor>مشرف</option><option value=employee>موظف</option></select>
+    <button>إنشاء الحساب</button></form>
+    <h2>الحسابات الحالية</h2><div class=table-wrap><table><tr><th>اسم المستخدم</th><th>المسمى الوظيفي</th><th>الكود الوظيفي</th><th>الصلاحية</th><th>صلاحية الرصد</th><th>إجراء</th></tr>
+    {% for x in rows %}<tr><td>{{x.name}}</td><td>{{x.job_title or '—'}}</td><td>{{x.employee_code or '—'}}</td><td>{{ROLES.get(x.role,x.role)}}</td><td>
     {% if x.role == 'supervisor' %}<form method=post><input type=hidden name=do value=toggle><input type=hidden name=id value={{x.id}}><button>{{'سحب صلاحية الرصد' if x.recorder else 'منح صلاحية الرصد'}}</button></form>{% else %}—{% endif %}
-    </td></tr>{% endfor %}</table></div>
-    """, rows=rows, ROLES=ROLES, is_admin=is_admin)
+    </td><td>{% if x.role in ('manager','supervisor','employee') %}<form method=post onsubmit="return confirm('تأكيد حذف الحساب؟ سيتم حذف سجلاته المرتبطة أيضاً.');"><input type=hidden name=do value=delete><input type=hidden name=id value={{x.id}}><button class=danger>حذف الحساب</button></form>{% else %}حساب محمي{% endif %}</td></tr>
+    {% else %}<tr><td colspan=6>لا توجد حسابات</td></tr>{% endfor %}</table></div>
+    """, rows=rows, ROLES=ROLES)
 
 
 @app.errorhandler(403)
