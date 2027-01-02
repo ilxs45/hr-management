@@ -461,16 +461,29 @@ def points():
             else:
                 flash("تحقق من المشرف وعدد النقاط والسبب")
         elif action == "add" and recorder:
-            shifts = 2 if f.get("shifts") == "2" else 1
+            shifts = f.get("shifts", "1")
             try:
                 date.fromisoformat(f.get("day", ""))
+                if shifts == "1":
+                    points_to_add = 1
+                    shift_count = 1
+                elif shifts == "2":
+                    points_to_add = 3
+                    shift_count = 2
+                elif shifts == "open":
+                    points_to_add = int(f.get("custom_pts", "0"))
+                    shift_count = 3
+                    if points_to_add < 1:
+                        raise ValueError
+                else:
+                    raise ValueError
                 run(
                     "INSERT INTO points(uid,day,shifts,pts,\"by\") SELECT id,%s,%s,%s,%s FROM users WHERE id=%s AND role='supervisor' ON CONFLICT(uid,day) DO NOTHING",
-                    f["day"], shifts, 3 if shifts == 2 else 1, u["name"], int(f["uid"])
+                    f["day"], shift_count, points_to_add, u["name"], int(f["uid"])
                 )
                 flash("تم تسجيل الرصد أو أن اليوم مسجل مسبقًا")
             except (ValueError, KeyError):
-                flash("تحقق من بيانات الرصد")
+                flash("تحقق من بيانات الرصد وعدد النقاط (يجب أن تكون نقطة واحدة أو أكثر للخيار المفتوح)")
         elif action == "spend" and u["role"] == "supervisor":
             labels = {"report": "تقرير عادي", "super": "تقرير إشرافي", "day": "يوم حضور", "leave": "يوم إجازة"}
             costs = {"report": 1, "super": 2, "day": 3, "leave": 4}
@@ -535,7 +548,10 @@ def points():
     {% endif %}
     {% if recorder %}<h2>رصد الحضور</h2><form method=post><input type=hidden name=do value=add>
     <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
-    <input type=date name=day value={{today}} required><select name=shifts><option value=1>فترة · نقطة واحدة</option><option value=2>فترتان · 3 نقاط</option></select><button>تسجيل الرصد</button></form>{% endif %}
+    <input type=date name=day value={{today}} required>
+    <select name=shifts required><option value=1>فترة · نقطة واحدة</option><option value=2>فترتان · 3 نقاط</option><option value=open>مفتوح · تحديد عدد النقاط</option></select>
+    <input type=number name=custom_pts min=1 placeholder="عدد النقاط للخيار المفتوح (بدون حد ثابت)">
+    <button>تسجيل الرصد</button></form>{% endif %}
     <h2>أرصدة المشرفين</h2><div class=table-wrap><table><tr><th>المشرف</th><th>المكتسبة</th><th>المصروفة والمخصومة</th><th>المتبقي</th></tr>
     {% for s in shown %}{% set b=balance(s.id) %}<tr><td>{{s.name}}</td><td>{{b[0]}}</td><td>{{b[1]}} (خصومات {{deduction_total(s.id)}})</td><td><b>{{b[2]}}</b></td></tr>{% else %}<tr><td colspan=4>لا توجد بيانات للعرض</td></tr>{% endfor %}</table></div>
     {% if manager %}<h2>إضافة نقاط إضافية لمشرف</h2><form method=post><input type=hidden name=do value=bonus>
@@ -544,9 +560,9 @@ def points():
     <input name=reason maxlength=180 placeholder="سبب إضافة النقاط" required><button>إضافة النقاط</button></form>
     <h2>سجل النقاط الإضافية</h2><div class=table-wrap><table><tr><th>المشرف</th><th>النقاط</th><th>السبب</th><th>بواسطة</th><th>التاريخ</th></tr>
     {% for b in bonuses %}<tr><td>{{b.name}}</td><td>{{b.pts}}</td><td>{{b.reason}}</td><td>{{b.by}}</td><td>{{b.day}}</td></tr>{% else %}<tr><td colspan=5>لا توجد إضافات هذا الشهر</td></tr>{% endfor %}</table></div>
-    <h2>خصم نقاط من مشرف</h2><form method=post><input type=hidden name=do value=deduct>
+    <h2>خصم نقاط من مشرف</h2><p class=sub>يمكن للأدمن والمدير خصم نقاط المشرف مع تسجيل سبب الخصم.</p><form method=post><input type=hidden name=do value=deduct>
     <select name=uid required>{% for s in supervisors %}<option value={{s.id}}>{{s.name}}</option>{% endfor %}</select>
-    <input type=number name=pts min=1 placeholder="عدد النقاط" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>
+    <input type=number name=pts min=1 max=1000 placeholder="عدد النقاط المراد خصمها" required><input name=reason maxlength=180 placeholder="سبب الخصم" required><button>تأكيد الخصم</button></form>
     <h2>سجل الخصومات</h2><div class=table-wrap><table><tr><th>المشرف</th><th>النقاط</th><th>السبب</th><th>بواسطة</th><th>التاريخ</th></tr>
     {% for d in deductions %}<tr><td>{{d.name}}</td><td>{{d.pts}}</td><td>{{d.reason}}</td><td>{{d.by}}</td><td>{{d.day}}</td></tr>{% else %}<tr><td colspan=5>لا توجد خصومات هذا الشهر</td></tr>{% endfor %}</table></div>{% endif %}
     {% if g.u.role=='supervisor' %}<h2>طلب صرف مجمع</h2><p class=sub>حدد الكميات المطلوبة في طلب واحد، وسيتم حساب مجموع النقاط تلقائيًا عند المراجعة.</p><form method=post><input type=hidden name=do value=spend>
@@ -558,7 +574,7 @@ def points():
     <h2>طلبات الصرف</h2><div class=table-wrap><table><tr><th>المشرف</th><th>الطلب</th><th>النقاط</th><th>الحالة</th><th>الإجراء</th></tr>
     {% for r in requests %}<tr><td>{{r.name}}</td><td>{{r.details or SPEND[r.kind][0]}}{% if r.kind=='cash' %} · {{'{:,}'.format(r.pts*100000)}}{% endif %}</td><td>{{r.pts}}</td><td>{{STATES[r.status]}}</td><td>{% if can_manage() and r.status=='pending' %}{% for d,t in [('ok','قبول'),('no','رفض')] %}<form method=post><input type=hidden name=do value={{d}}><input type=hidden name=id value={{r.id}}><button>{{t}}</button></form>{% endfor %}{% else %}—{% endif %}</td></tr>{% else %}<tr><td colspan=5>لا توجد طلبات</td></tr>{% endfor %}</table></div>
     <h2>سجل الرصد</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>المشرف</th><th>النقاط</th><th>بواسطة</th></tr>{% for p in logs %}<tr><td>{{p.day}}</td><td>{{p.name}}</td><td>{{p.pts}}</td><td>{{p.by}}</td></tr>{% else %}<tr><td colspan=4>لا يوجد رصد هذا الشهر</td></tr>{% endfor %}</table></div>
-    """, recorder=recorder, supervisors=supervisors, shown=shown, requests=requests,
+    """, recorder=recorder, manager=manager, supervisors=supervisors, shown=shown, requests=requests,
        logs=logs, deductions=deductions, bonuses=bonuses, balance=balance, deduction_total=deduction_total,
        SPEND=SPEND, STATES=STATES, m=month(), today=now().date())
 
@@ -659,7 +675,7 @@ def hiring():
     <input name=reason placeholder="السبب" required><button>حفظ المقابلة</button></form>
     <h2>السجلات</h2><div class=table-wrap><table><tr><th>التاريخ</th><th>رافع الطلب</th><th>المتقدم</th><th>المعرّف</th><th>المقابِل</th><th>المشرف</th><th>الحالة</th><th>السبب</th><th>تقييم المراجعة</th></tr>
     {% for r in rows %}<tr><td>{{r.day}}</td><td>{{r.employee_name}}</td><td>{{r.cand}}</td><td>{{r.discord}}</td><td>{{r.interviewer}}</td><td>{{r.supervisor}}</td><td>{{r.state}}</td><td>{{r.reason}}</td><td>
-    {% if r.review=='yes' %}تاكيد{% elif r.review=='no' %}رفض{% else %}بانتظار التقييم{% endif %}
+    {% if r.review=='yes' %}صح{% elif r.review=='no' %}خطأ{% else %}بانتظار التقييم{% endif %}
     {% if (supervisor or can_manage()) and r.review=='pending' %}<form method=post><input type=hidden name=do value=review><input type=hidden name=id value={{r.id}}><input name=review_reason placeholder="سبب الرفض (إلزامي عند اختيار خطأ)"><button name=decision value=yes>صح</button><button name=decision value=no>خطأ</button></form>
     {% elif r.review_by %}<small class=muted>بواسطة {{r.review_by}} · {{r.review_day}}{% if r.review=='no' %} · السبب: {{r.review_reason}}{% endif %}</small>{% endif %}</td></tr>
     {% else %}<tr><td colspan=9>لا توجد سجلات</td></tr>{% endfor %}</table></div>
